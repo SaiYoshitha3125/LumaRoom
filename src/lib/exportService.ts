@@ -12,6 +12,11 @@ import {
   formatFocalLength,
   formatShutterSpeed,
 } from '@/lib/format';
+import {
+  isNativePlatform,
+  saveBlobToNativeDevice,
+  shareBlobOnNativeDevice,
+} from '@/lib/nativeExport';
 import { decodePhotoBlobToBitmap } from '@/lib/rawDecoder';
 import type { ExportFrameSettings, ExportPreset, Photo } from '@/types/models';
 import type {
@@ -34,6 +39,9 @@ export interface ExportedFileItem {
   width: number;
   height: number;
   mimeType: string;
+  /** Set on Android/iOS native Capacitor builds after writing to device storage */
+  nativeUri?: string;
+  nativePath?: string;
 }
 
 export interface BatchExportResult {
@@ -150,6 +158,13 @@ interface SaveFilePickerWindow extends Window {
 export async function saveExportedFile(
   item: ExportedFileItem
 ): Promise<'saved' | 'cancelled' | 'downloaded'> {
+  if (isNativePlatform()) {
+    const saved = await saveBlobToNativeDevice(item.blob, item.filename);
+    item.nativeUri = saved.uri;
+    item.nativePath = saved.displayPath;
+    return 'saved';
+  }
+
   const win = window as SaveFilePickerWindow;
   if (typeof win.showSaveFilePicker === 'function') {
     const ext = item.filename.split('.').pop()?.toLowerCase() ?? 'jpg';
@@ -235,6 +250,7 @@ export async function copyExportedImageToClipboard(
 }
 
 export function canNativeShareFiles(): boolean {
+  if (isNativePlatform()) return true;
   return (
     typeof navigator !== 'undefined' &&
     typeof navigator.share === 'function' &&
@@ -243,6 +259,9 @@ export function canNativeShareFiles(): boolean {
 }
 
 export async function shareExportedFile(item: ExportedFileItem): Promise<boolean> {
+  if (isNativePlatform()) {
+    return shareBlobOnNativeDevice(item.blob, item.filename, item.nativeUri);
+  }
   if (!canNativeShareFiles()) return false;
   try {
     const file = new File([item.blob], item.filename, {
@@ -738,14 +757,21 @@ export async function runBatchExport(
           height: result.outHeight,
           mimeType: result.blob.type || 'image/jpeg',
         };
-        files.push(item);
 
         if (autoDownload) {
-          triggerBrowserDownload(result.blob, outFilename);
-          if (photos.length > 1 && i < photos.length - 1) {
-            await new Promise((r) => setTimeout(r, 250));
+          if (isNativePlatform()) {
+            const saved = await saveBlobToNativeDevice(result.blob, outFilename);
+            item.nativeUri = saved.uri;
+            item.nativePath = saved.displayPath;
+          } else {
+            triggerBrowserDownload(result.blob, outFilename);
+            if (photos.length > 1 && i < photos.length - 1) {
+              await new Promise((r) => setTimeout(r, 250));
+            }
           }
         }
+
+        files.push(item);
 
         exported += 1;
         exportedBytes += result.blob.size;

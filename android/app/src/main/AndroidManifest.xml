@@ -6,11 +6,14 @@
         android:glEsVersion="0x00030000"
         android:required="true" />
 
-    <!-- Local photo import permissions (Android 13+ uses READ_MEDIA_IMAGES; Android <=12 uses READ_EXTERNAL_STORAGE) -->
+    <!-- Local photo import & export permissions (Android 13+ uses READ_MEDIA_IMAGES + Scoped Storage) -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
 
     <!-- Required only for optional Android Studio live-reload; LumaRoom never uploads photos -->
     <uses-permission android:name="android.permission.INTERNET" />

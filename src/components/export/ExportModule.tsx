@@ -218,7 +218,9 @@ export const ExportModule: React.FC = () => {
   const handleSaveAs = async (file: ExportedFileItem) => {
     const outcome = await saveExportedFile(file);
     if (outcome === 'saved') {
-      const msg = `Saved "${file.filename}" to your chosen folder.`;
+      const msg = file.nativePath
+        ? `Saved to ${file.nativePath}`
+        : `Saved "${file.filename}" to your chosen folder.`;
       setSavedFileMsg(msg);
       pushNotice('info', msg);
     } else if (outcome === 'downloaded') {
@@ -391,6 +393,11 @@ export const ExportModule: React.FC = () => {
                         <div className="text-[11px] text-lr-muted font-mono">
                           {file.width} × {file.height} · {formatFileSize(file.blob.size)}
                         </div>
+                        {file.nativePath && (
+                          <div className="text-[10px] text-emerald-300/90 truncate mt-0.5">
+                            Saved: {file.nativePath}
+                          </div>
+                        )}
                         <div className="flex flex-wrap items-center gap-1.5 mt-2">
                           <button
                             type="button"
