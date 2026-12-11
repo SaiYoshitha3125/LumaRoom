@@ -4,7 +4,9 @@ import {
   isAutoMaskKind,
   type AnalysisImage,
 } from '@/lib/autoMask';
+import { extractLabStatsFromRgba, type LabStats } from '@/lib/colorMatch';
 import { whiteBalanceMultipliers } from '@/lib/colorMath';
+import { packCubeLutToRgba8 } from '@/lib/cubeLut';
 import { HSL_BAND_ORDER } from '@/lib/curveSpline';
 import { CAMERA_PROFILES } from '@/lib/geometryMath';
 import {
@@ -67,6 +69,7 @@ export type MaskOverlayMode =
 export interface RenderOptions {
   useProxy: boolean;
   showClipping: boolean;
+  showFalseColor?: boolean;
   applyCrop: boolean;
   compareMode: CompareMode;
   splitX: number; // [0, 1]
@@ -157,8 +160,11 @@ export class RenderPipeline {
   private readonly vao: WebGLVertexArrayObject;
   private readonly brushTexture: WebGLTexture;
   private readonly autoMaskTexture: WebGLTexture;
+  private readonly lut3dTexture: WebGLTexture;
   private autoMaskTexWidth = 0;
   private autoMaskTexHeight = 0;
+  private lastUploadedLutData: number[] | null = null;
+  private sourceLabStats: LabStats | null = null;
 
   private readonly linearizeProg: CompiledProgram;
   private readonly spotProg: CompiledProgram;
@@ -218,12 +224,32 @@ export class RenderPipeline {
     const vao = gl.createVertexArray();
     const brushTex = gl.createTexture();
     const autoMaskTex = gl.createTexture();
-    if (!vao || !brushTex || !autoMaskTex) {
-      throw new Error('Failed to create WebGL2 VAO or mask textures');
+    const lut3dTex = gl.createTexture();
+    if (!vao || !brushTex || !autoMaskTex || !lut3dTex) {
+      throw new Error('Failed to create WebGL2 VAO or textures');
     }
     this.vao = vao;
     this.brushTexture = brushTex;
     this.autoMaskTexture = autoMaskTex;
+    this.lut3dTexture = lut3dTex;
+
+    // Initialize reusable 3D LUT strip texture (1x1 placeholder until a .cube LUT is active)
+    gl.bindTexture(gl.TEXTURE_2D, this.lut3dTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA8,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([0, 0, 0, 255])
+    );
 
     // Initialize reusable auto-mask R8 texture (sized dynamically to AnalysisImage)
     gl.bindTexture(gl.TEXTURE_2D, this.autoMaskTexture);
@@ -318,6 +344,15 @@ export class RenderPipeline {
         'u_cgBlending',
         'u_cgBalance',
         'u_hasGrading',
+        'u_hasColorMatch',
+        'u_cmSrcMean',
+        'u_cmSrcStd',
+        'u_cmTgtMean',
+        'u_cmTgtStd',
+        'u_cmIntensity',
+        'u_lutTex',
+        'u_lutSize',
+        'u_lutIntensity',
       ]
     );
     this.toneCurveProg = this.compileProgram(
@@ -410,6 +445,8 @@ export class RenderPipeline {
         'u_grainAmount',
         'u_grainSize',
         'u_grainRoughness',
+        'u_halationAmount',
+        'u_bloomAmount',
       ]
     );
     this.outputProg = this.compileProgram(
@@ -420,6 +457,7 @@ export class RenderPipeline {
         'u_beforeTex',
         'u_maskOverlayTex',
         'u_showClipping',
+        'u_showFalseColor',
         'u_showMaskOverlay',
         'u_maskOverlayColor',
         'u_maskOverlayOpacity',
@@ -459,6 +497,12 @@ export class RenderPipeline {
     this.fullWidth = fullW;
     this.fullHeight = fullH;
     this.analysisImage = createAnalysisImage(bitmap);
+    this.sourceLabStats = this.analysisImage
+      ? extractLabStatsFromRgba(
+          this.analysisImage.rgba,
+          this.analysisImage.width * this.analysisImage.height
+        )
+      : null;
 
     const proxyScale = Math.min(1, PROXY_MAX_EDGE / Math.max(fullW, fullH));
     if (proxyScale < 1) {
@@ -757,6 +801,82 @@ export class RenderPipeline {
       gl.uniform1f(this.colorProg.uniforms.u_cgBlending, cg.blending / 100);
       gl.uniform1f(this.colorProg.uniforms.u_cgBalance, cg.balance / 100);
       gl.uniform1i(this.colorProg.uniforms.u_hasGrading, hasGrading ? 1 : 0);
+
+      // Reference Color Match (Reinhard Lab Transfer)
+      const cm = settings.colorMatch;
+      const srcLab = this.sourceLabStats;
+      if (cm && srcLab && cm.intensity > 0.01) {
+        gl.uniform1i(this.colorProg.uniforms.u_hasColorMatch, 1);
+        gl.uniform3f(
+          this.colorProg.uniforms.u_cmSrcMean,
+          srcLab.meanL,
+          srcLab.meanA,
+          srcLab.meanB
+        );
+        gl.uniform3f(
+          this.colorProg.uniforms.u_cmSrcStd,
+          srcLab.stdL,
+          srcLab.stdA,
+          srcLab.stdB
+        );
+        gl.uniform3f(
+          this.colorProg.uniforms.u_cmTgtMean,
+          cm.meanL,
+          cm.meanA,
+          cm.meanB
+        );
+        gl.uniform3f(
+          this.colorProg.uniforms.u_cmTgtStd,
+          cm.stdL,
+          cm.stdA,
+          cm.stdB
+        );
+        gl.uniform1f(
+          this.colorProg.uniforms.u_cmIntensity,
+          cm.intensity / 100
+        );
+      } else {
+        gl.uniform1i(this.colorProg.uniforms.u_hasColorMatch, 0);
+        gl.uniform1f(this.colorProg.uniforms.u_cmIntensity, 0);
+      }
+
+      // Cinema 3D .cube LUT
+      const lut = settings.lut;
+      if (lut && lut.size >= 2 && lut.data.length >= lut.size * lut.size * lut.size * 3 && lut.intensity > 0.01) {
+        if (this.lastUploadedLutData !== lut.data) {
+          const packed = packCubeLutToRgba8(lut.size, lut.data);
+          gl.bindTexture(gl.TEXTURE_2D, this.lut3dTexture);
+          gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.RGBA8,
+            packed.width,
+            packed.height,
+            0,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            packed.pixels
+          );
+          this.lastUploadedLutData = lut.data;
+        }
+        this.bindTextureUnit(
+          this.lut3dTexture,
+          1,
+          this.colorProg.uniforms.u_lutTex
+        );
+        gl.uniform1f(this.colorProg.uniforms.u_lutSize, lut.size);
+        gl.uniform1f(this.colorProg.uniforms.u_lutIntensity, lut.intensity / 100);
+      } else {
+        this.bindTextureUnit(
+          this.lut3dTexture,
+          1,
+          this.colorProg.uniforms.u_lutTex
+        );
+        gl.uniform1f(this.colorProg.uniforms.u_lutSize, 0);
+        gl.uniform1f(this.colorProg.uniforms.u_lutIntensity, 0);
+      }
+
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
@@ -1181,10 +1301,15 @@ export class RenderPipeline {
       ? geometryTarget.texture
       : postDetailTex;
 
-    // Stage 11: Effects (Post-Crop Vignette & Film Grain)
+    // Stage 11: Effects (Post-Crop Vignette, Film Grain, Cinema Halation & Pro-Mist Bloom)
     const fx = settings.effects;
+    const halation = fx.halationAmount ?? 0;
+    const bloom = fx.bloomAmount ?? 0;
     const hasEffects =
-      Math.abs(fx.vignetteAmount) > 0.01 || fx.grainAmount > 0.01;
+      Math.abs(fx.vignetteAmount) > 0.01 ||
+      fx.grainAmount > 0.01 ||
+      halation > 0.01 ||
+      bloom > 0.01;
 
     if (dirtyFromStage <= STAGE_EFFECTS && hasEffects) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, effectsTarget.fbo);
@@ -1217,6 +1342,8 @@ export class RenderPipeline {
         this.effectsProg.uniforms.u_grainRoughness,
         fx.grainRoughness / 100
       );
+      gl.uniform1f(this.effectsProg.uniforms.u_halationAmount, halation / 100);
+      gl.uniform1f(this.effectsProg.uniforms.u_bloomAmount, bloom / 100);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
@@ -1241,6 +1368,10 @@ export class RenderPipeline {
     gl.uniform1f(
       this.outputProg.uniforms.u_showClipping,
       options.showClipping ? 1.0 : 0.0
+    );
+    gl.uniform1f(
+      this.outputProg.uniforms.u_showFalseColor,
+      options.showFalseColor ? 1.0 : 0.0
     );
     const overlayColor = options.maskOverlayColor ?? [0.95, 0.18, 0.18];
     const overlayOpacity = options.maskOverlayOpacity ?? 0.48;
@@ -1323,6 +1454,7 @@ export class RenderPipeline {
       this.outputProg.uniforms.u_maskOverlayTex
     );
     gl.uniform1f(this.outputProg.uniforms.u_showClipping, 0.0);
+    gl.uniform1f(this.outputProg.uniforms.u_showFalseColor, 0.0);
     gl.uniform1f(this.outputProg.uniforms.u_showMaskOverlay, 0.0);
     gl.uniform1i(this.outputProg.uniforms.u_compareMode, 0);
     gl.uniform1f(this.outputProg.uniforms.u_splitX, 0.5);
@@ -1427,6 +1559,7 @@ export class RenderPipeline {
           this.outputProg.uniforms.u_maskOverlayTex
         );
         gl.uniform1f(this.outputProg.uniforms.u_showClipping, 0.0);
+        gl.uniform1f(this.outputProg.uniforms.u_showFalseColor, 0.0);
         gl.uniform1f(this.outputProg.uniforms.u_showMaskOverlay, 0.0);
         gl.uniform1i(this.outputProg.uniforms.u_compareMode, 0);
         gl.uniform1f(this.outputProg.uniforms.u_splitX, 0.5);
@@ -1461,10 +1594,86 @@ export class RenderPipeline {
       }
     }
 
-    // 8-bit readback from the default framebuffer
+    // Dedicated offscreen RGBA8 FBO readback (avoids default canvas drawingBuffer clamping
+    // and black-buffer issues on unattached canvases & Android WebViews!)
+    const fbo8 = gl.createFramebuffer();
+    const tex8 = gl.createTexture();
     const bottomUp = new Uint8Array(width * height * 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bottomUp);
+
+    if (fbo8 && tex8) {
+      try {
+        gl.bindTexture(gl.TEXTURE_2D, tex8);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA8,
+          width,
+          height,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          null
+        );
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo8);
+        gl.framebufferTexture2D(
+          gl.FRAMEBUFFER,
+          gl.COLOR_ATTACHMENT0,
+          gl.TEXTURE_2D,
+          tex8,
+          0
+        );
+
+        const fbStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        if (fbStatus === gl.FRAMEBUFFER_COMPLETE) {
+          gl.bindVertexArray(this.vao);
+          gl.viewport(0, 0, width, height);
+          gl.useProgram(this.outputProg.program);
+          this.bindTextureUnit(
+            this.finalPostEffectsTex,
+            0,
+            this.outputProg.uniforms.u_afterTex
+          );
+          this.bindTextureUnit(
+            linearTarget.texture,
+            1,
+            this.outputProg.uniforms.u_beforeTex
+          );
+          this.bindTextureUnit(
+            maskOverlayTarget.texture,
+            2,
+            this.outputProg.uniforms.u_maskOverlayTex
+          );
+          gl.uniform1f(this.outputProg.uniforms.u_showClipping, 0.0);
+          gl.uniform1f(this.outputProg.uniforms.u_showFalseColor, 0.0);
+          gl.uniform1f(this.outputProg.uniforms.u_showMaskOverlay, 0.0);
+          gl.uniform1i(this.outputProg.uniforms.u_compareMode, 0);
+          gl.uniform1f(this.outputProg.uniforms.u_splitX, 0.5);
+          gl.uniform1i(
+            this.outputProg.uniforms.u_colorSpace,
+            colorSpaceToInt(colorSpace)
+          );
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bottomUp);
+          gl.bindVertexArray(null);
+        } else {
+          // Last-resort fallback to default framebuffer
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bottomUp);
+        }
+      } finally {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.deleteFramebuffer(fbo8);
+        gl.deleteTexture(tex8);
+      }
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, bottomUp);
+    }
 
     const topDown = new Uint8Array(width * height * 4);
     const rowBytes = width * 4;
@@ -1584,7 +1793,9 @@ export class RenderPipeline {
       prev.vibrance !== next.vibrance ||
       prev.saturation !== next.saturation ||
       prev.hsl !== next.hsl ||
-      prev.colorGrading !== next.colorGrading
+      prev.colorGrading !== next.colorGrading ||
+      prev.lut !== next.lut ||
+      prev.colorMatch !== next.colorMatch
     ) {
       return STAGE_COLOR;
     }
@@ -1724,6 +1935,7 @@ export class RenderPipeline {
     this.proxyHeight = 0;
     this.finalPostEffectsTex = null;
     this.analysisImage = null;
+    this.sourceLabStats = null;
   }
 
   dispose(): void {
@@ -1736,6 +1948,7 @@ export class RenderPipeline {
     this.curveLut.dispose();
     gl.deleteTexture(this.brushTexture);
     gl.deleteTexture(this.autoMaskTexture);
+    gl.deleteTexture(this.lut3dTexture);
     gl.deleteProgram(this.linearizeProg.program);
     gl.deleteProgram(this.spotProg.program);
     gl.deleteProgram(this.basicToneProg.program);

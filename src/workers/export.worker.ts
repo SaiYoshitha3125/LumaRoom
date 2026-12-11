@@ -5,7 +5,12 @@ import {
   encode16BitTiff,
   injectJpegComment,
 } from '@/lib/exportHelpers';
-import type { ExportPreset } from '@/types/models';
+import type { ExportFrameSettings, ExportPreset } from '@/types/models';
+
+export interface ExportExifStamp {
+  cameraLine: string;
+  settingsLine: string;
+}
 
 export interface ExportWorkerRequest {
   id: number;
@@ -15,6 +20,7 @@ export interface ExportWorkerRequest {
   rgbaFloatBuffer?: ArrayBuffer;
   preset: ExportPreset;
   metadataComment: string;
+  exifStamp?: ExportExifStamp;
 }
 
 export interface ExportWorkerSuccess {
@@ -46,9 +52,6 @@ function getSharpenStrength(mode: ExportPreset['sharpenFor']): number {
   }
 }
 
-/**
- * Applies clean 3x3 luminance unsharp mask on top-down RGBA8 pixels at final output size.
- */
 function sharpenRgba8(
   data: Uint8ClampedArray,
   w: number,
@@ -76,9 +79,6 @@ function sharpenRgba8(
   }
 }
 
-/**
- * High-precision bilinear resize for Float32 RGBA (preserves full 16-bit depth for TIFF).
- */
 function resizeFloatRgba(
   src: Float32Array,
   srcW: number,
@@ -196,9 +196,134 @@ function drawWatermarkOnContext(
   ctx.restore();
 }
 
+function isDarkHex(hex: string): boolean {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+}
+
+/**
+ * Composites the rendered photo inside an EXIF Polaroid / Leica Gallery / Film-Strip frame.
+ */
+function applyExifFrame(
+  photoCanvas: OffscreenCanvas,
+  frame: ExportFrameSettings,
+  exifStamp?: ExportExifStamp
+): OffscreenCanvas {
+  const pw = photoCanvas.width;
+  const ph = photoCanvas.height;
+  const shortSide = Math.min(pw, ph);
+
+  const sidePad = Math.round(
+    shortSide * (frame.style === 'gallery' ? 0.08 : frame.style === 'film-strip' ? 0.06 : 0.05)
+  );
+  const topPad = sidePad;
+  const bottomPad = Math.round(
+    shortSide * (frame.style === 'polaroid' ? 0.22 : frame.style === 'gallery' ? 0.14 : 0.12)
+  );
+
+  let canvasW = pw + sidePad * 2;
+  let canvasH = ph + topPad + bottomPad;
+
+  // Enforce optional social media aspect ratio by expanding borders cleanly (never cropping!)
+  if (frame.aspect !== 'original') {
+    const targetRatio =
+      frame.aspect === '4:5' ? 4 / 5 : frame.aspect === '9:16' ? 9 / 16 : 1;
+    const currentRatio = canvasW / canvasH;
+    if (currentRatio > targetRatio) {
+      canvasH = Math.round(canvasW / targetRatio);
+    } else {
+      canvasW = Math.round(canvasH * targetRatio);
+    }
+  }
+
+  const framed = new OffscreenCanvas(canvasW, canvasH);
+  const ctx = framed.getContext('2d');
+  if (!ctx) return photoCanvas;
+
+  const bg = frame.style === 'film-strip' ? '#111215' : frame.backgroundColor || '#ffffff';
+  const dark = isDarkHex(bg);
+
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, canvasW, canvasH);
+
+  // Center photo horizontally, bias slightly upward to leave gallery caption breathing room
+  const drawX = Math.round((canvasW - pw) / 2);
+  const availH = canvasH - bottomPad;
+  const drawY = Math.max(topPad, Math.round((availH - ph) / 2));
+
+  // Film-strip sprocket holes along top and bottom margins
+  if (frame.style === 'film-strip') {
+    ctx.fillStyle = '#252830';
+    const holeW = Math.max(10, Math.round(sidePad * 0.45));
+    const holeH = Math.max(6, Math.round(sidePad * 0.28));
+    const step = holeW * 2.1;
+    for (let hx = Math.round(step * 0.5); hx < canvasW - holeW; hx += step) {
+      ctx.fillRect(hx, Math.round(topPad * 0.35), holeW, holeH);
+      ctx.fillRect(hx, canvasH - Math.round(topPad * 0.35) - holeH, holeW, holeH);
+    }
+  }
+
+  // Subtle drop shadow under photo for gallery/polaroid depth
+  ctx.save();
+  ctx.shadowColor = dark ? 'rgba(0,0,0,0.6)' : 'rgba(0,0,0,0.14)';
+  ctx.shadowBlur = Math.max(6, Math.round(shortSide * 0.015));
+  ctx.shadowOffsetY = Math.max(2, Math.round(shortSide * 0.004));
+  ctx.drawImage(photoCanvas, drawX, drawY);
+  ctx.restore();
+
+  // Crisp hairline photo border
+  ctx.strokeStyle = dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)';
+  ctx.lineWidth = Math.max(1, Math.round(shortSide * 0.0015));
+  ctx.strokeRect(drawX, drawY, pw, ph);
+
+  // EXIF & caption stamp in lower border
+  if (frame.showExif || frame.caption?.trim()) {
+    const footerTop = drawY + ph;
+    const footerH = canvasH - footerTop;
+    const centerY = footerTop + footerH * 0.5;
+    const titleSize = Math.max(14, Math.round(shortSide * 0.028));
+    const subSize = Math.max(11, Math.round(shortSide * 0.02));
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const titleText =
+      frame.caption?.trim() || exifStamp?.cameraLine || 'SHOT ON LUMAROOM';
+    const detailText = frame.showExif ? exifStamp?.settingsLine || '' : '';
+
+    ctx.fillStyle = dark ? '#f3f4f6' : '#18181b';
+    ctx.font = `600 ${titleSize}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(
+      titleText,
+      canvasW / 2,
+      detailText ? centerY - subSize * 0.72 : centerY
+    );
+
+    if (detailText) {
+      ctx.fillStyle = dark ? '#9ca3af' : '#52525b';
+      ctx.font = `500 ${subSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.fillText(detailText, canvasW / 2, centerY + titleSize * 0.65);
+    }
+  }
+
+  return framed;
+}
+
 self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
-  const { id, srcWidth, srcHeight, rgba8Buffer, rgbaFloatBuffer, preset, metadataComment } =
-    event.data;
+  const {
+    id,
+    srcWidth,
+    srcHeight,
+    rgba8Buffer,
+    rgbaFloatBuffer,
+    preset,
+    metadataComment,
+    exifStamp,
+  } = event.data;
 
   try {
     const { width: outW, height: outH } = computeExportDimensions(
@@ -208,9 +333,9 @@ self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
     );
     const sharpenStrength = getSharpenStrength(preset.sharpenFor);
 
-    // 16-bit TIFF branch (preserves full 16-bit depth end-to-end!)
+    // 16-bit TIFF branch (preserves full 16-bit depth end-to-end)
     if (preset.format === 'tiff' && rgbaFloatBuffer) {
-      let floatPixels = resizeFloatRgba(
+      const floatPixels = resizeFloatRgba(
         new Float32Array(rgbaFloatBuffer),
         srcWidth,
         srcHeight,
@@ -221,7 +346,6 @@ self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
         sharpenFloatRgba(floatPixels, outW, outH, sharpenStrength);
       }
 
-      // Composite optional text watermark over 16-bit float pixels
       if (preset.watermark?.enabled && preset.watermark.text.trim()) {
         const wmCanvas = new OffscreenCanvas(outW, outH);
         const wmCtx = wmCanvas.getContext('2d');
@@ -248,7 +372,13 @@ self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
       const blob = new Blob([tiffBytes.buffer as ArrayBuffer], {
         type: 'image/tiff',
       });
-      const res: ExportWorkerSuccess = { id, ok: true, blob, outWidth: outW, outHeight: outH };
+      const res: ExportWorkerSuccess = {
+        id,
+        ok: true,
+        blob,
+        outWidth: outW,
+        outHeight: outH,
+      };
       self.postMessage(res);
       return;
     }
@@ -267,7 +397,7 @@ self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
       0
     );
 
-    const outCanvas = new OffscreenCanvas(outW, outH);
+    let outCanvas = new OffscreenCanvas(outW, outH);
     const outCtx = outCanvas.getContext('2d');
     if (!outCtx) throw new Error('Failed to acquire output 2D context');
 
@@ -275,16 +405,18 @@ self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
     outCtx.imageSmoothingQuality = 'high';
     outCtx.drawImage(srcCanvas, 0, 0, outW, outH);
 
-    // Output sharpening after resizing
     if (sharpenStrength > 0) {
       const imgData = outCtx.getImageData(0, 0, outW, outH);
       sharpenRgba8(imgData.data, outW, outH, sharpenStrength);
       outCtx.putImageData(imgData, 0, 0);
     }
 
-    // Optional text watermark
     if (preset.watermark?.enabled) {
       drawWatermarkOnContext(outCtx, outW, outH, preset.watermark);
+    }
+
+    if (preset.frame?.enabled) {
+      outCanvas = applyExifFrame(outCanvas, preset.frame, exifStamp);
     }
 
     const mime =
@@ -299,8 +431,11 @@ self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
       quality: preset.format === 'png' ? undefined : preset.quality / 100,
     });
 
-    // Inject JPEG metadata comment when requested (all / copyright)
-    if (preset.format === 'jpeg' && preset.metadataMode !== 'none' && metadataComment) {
+    if (
+      preset.format === 'jpeg' &&
+      preset.metadataMode !== 'none' &&
+      metadataComment
+    ) {
       const rawBytes = new Uint8Array(await blob.arrayBuffer());
       const withMeta = injectJpegComment(rawBytes, metadataComment);
       blob = new Blob([withMeta.buffer as ArrayBuffer], { type: 'image/jpeg' });
@@ -310,8 +445,8 @@ self.onmessage = async (event: MessageEvent<ExportWorkerRequest>) => {
       id,
       ok: true,
       blob,
-      outWidth: outW,
-      outHeight: outH,
+      outWidth: outCanvas.width,
+      outHeight: outCanvas.height,
     };
     self.postMessage(res);
   } catch (err) {

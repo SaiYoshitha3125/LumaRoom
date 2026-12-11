@@ -323,7 +323,72 @@ uniform float u_cgBlending;
 uniform float u_cgBalance;
 uniform int u_hasGrading;
 
+// Reference Color Match ("Steal the Look") via Reinhard CIE L*a*b* transfer
+uniform int u_hasColorMatch;
+uniform vec3 u_cmSrcMean;
+uniform vec3 u_cmSrcStd;
+uniform vec3 u_cmTgtMean;
+uniform vec3 u_cmTgtStd;
+uniform float u_cmIntensity;
+
+// Cinema 3D .cube LUT (packed as (N*N) x N 2D horizontal slice strip)
+uniform sampler2D u_lutTex;
+uniform float u_lutSize;
+uniform float u_lutIntensity;
+
 ${GLSL_COLOR_HELPERS}
+
+float labF(float t) {
+  return (t > 0.008856) ? pow(t, 1.0 / 3.0) : (7.787 * t + 16.0 / 116.0);
+}
+
+float labInvF(float t) {
+  float t3 = t * t * t;
+  return (t3 > 0.008856) ? t3 : ((t - 16.0 / 116.0) / 7.787);
+}
+
+vec3 linearToLab(vec3 rgb) {
+  vec3 c = max(rgb, vec3(0.0));
+  float x = (0.4124564 * c.r + 0.3575761 * c.g + 0.1804375 * c.b) / 0.95047;
+  float y =  0.2126729 * c.r + 0.7151522 * c.g + 0.0721750 * c.b;
+  float z = (0.0193339 * c.r + 0.1191920 * c.g + 0.9503041 * c.b) / 1.08883;
+  float fx = labF(x);
+  float fy = labF(y);
+  float fz = labF(z);
+  return vec3(116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
+}
+
+vec3 labToLinear(vec3 lab) {
+  float fy = (lab.x + 16.0) / 116.0;
+  float fx = lab.y / 500.0 + fy;
+  float fz = fy - lab.z / 200.0;
+  float x = labInvF(fx) * 0.95047;
+  float y = labInvF(fy);
+  float z = labInvF(fz) * 1.08883;
+  vec3 rgb = vec3(
+     3.2404542 * x - 1.5371385 * y - 0.4985314 * z,
+    -0.9692660 * x + 1.8760108 * y + 0.0415560 * z,
+     0.0556434 * x - 0.2040259 * y + 1.0572252 * z
+  );
+  return max(rgb, vec3(0.0));
+}
+
+vec3 sample3dLut(vec3 srgb, float n) {
+  vec3 c = clamp(srgb, 0.0, 1.0);
+  float maxIdx = n - 1.0;
+  float bCoord = c.b * maxIdx;
+  float b0 = floor(bCoord);
+  float b1 = min(b0 + 1.0, maxIdx);
+  float bFrac = bCoord - b0;
+
+  float u0 = (b0 * n + c.r * maxIdx + 0.5) / (n * n);
+  float u1 = (b1 * n + c.r * maxIdx + 0.5) / (n * n);
+  float v = (c.g * maxIdx + 0.5) / n;
+
+  vec3 s0 = texture(u_lutTex, vec2(u0, v)).rgb;
+  vec3 s1 = texture(u_lutTex, vec2(u1, v)).rgb;
+  return mix(s0, s1, bFrac);
+}
 
 vec3 rgbToHsv(vec3 c) {
   float maxC = max(c.r, max(c.g, c.b));
@@ -465,6 +530,24 @@ void main() {
       u_cgGlobal.z * 0.55;
 
     rgb = max((rgb + tintShift) * exp2(lumShift), vec3(0.0));
+  }
+
+  // Reference Color Match (Reinhard Lab transfer)
+  if (u_hasColorMatch == 1 && u_cmIntensity > 0.001) {
+    vec3 lab = linearToLab(rgb);
+    vec3 scale = clamp(u_cmTgtStd / max(u_cmSrcStd, vec3(1.5)), vec3(0.35), vec3(2.2));
+    vec3 matchedLab = (lab - u_cmSrcMean) * scale + u_cmTgtMean;
+    matchedLab.x = clamp(matchedLab.x, 0.0, 100.0);
+    vec3 matchedRgb = labToLinear(matchedLab);
+    rgb = mix(rgb, matchedRgb, clamp(u_cmIntensity, 0.0, 1.0));
+  }
+
+  // Cinema 3D .cube LUT (trilinear lookup in sRGB space, blended back in linear light)
+  if (u_lutSize > 1.5 && u_lutIntensity > 0.001) {
+    vec3 srgbIn = linearToSrgb(max(rgb, vec3(0.0)));
+    vec3 lutSrgb = sample3dLut(srgbIn, u_lutSize);
+    vec3 lutLin = srgbToLinear(lutSrgb);
+    rgb = mix(rgb, lutLin, clamp(u_lutIntensity, 0.0, 1.0));
   }
 
   fragColor = vec4(max(rgb, vec3(0.0)), texel.a);
@@ -989,6 +1072,8 @@ uniform float u_vignetteFeather;   // [0..1]
 uniform float u_grainAmount;       // [0..1]
 uniform float u_grainSize;         // [0..1]
 uniform float u_grainRoughness;    // [0..1]
+uniform float u_halationAmount;    // [0..1] Cinema red-orange highlight halation
+uniform float u_bloomAmount;       // [0..1] Pro-Mist soft highlight glow
 
 ${GLSL_COLOR_HELPERS}
 
@@ -1013,6 +1098,39 @@ float valueNoise(vec2 p) {
 void main() {
   vec4 texel = texture(u_inputTex, v_uv);
   vec3 rgb = max(texel.rgb, vec3(0.0));
+
+  // 0. Cinema Film Halation & Pro-Mist Bloom (radial highlight scatter in linear light)
+  if (u_halationAmount > 0.001 || u_bloomAmount > 0.001) {
+    float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+    vec2 r1 = vec2(0.0075 / max(aspect, 0.5), 0.0075);
+    vec2 r2 = r1 * 2.3;
+    const vec2 dirs[8] = vec2[8](
+      vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+      vec2( 0.7071,  0.7071), vec2(-0.7071,  0.7071),
+      vec2( 0.7071, -0.7071), vec2(-0.7071, -0.7071)
+    );
+    vec3 brightSum = vec3(0.0);
+    float wSum = 0.0;
+    for (int i = 0; i < 8; i++) {
+      vec3 s1 = max(texture(u_inputTex, clamp(v_uv + dirs[i] * r1, vec2(0.0), vec2(1.0))).rgb, vec3(0.0));
+      vec3 s2 = max(texture(u_inputTex, clamp(v_uv + dirs[i] * r2, vec2(0.0), vec2(1.0))).rgb, vec3(0.0));
+      float l1 = linearLuminance(s1);
+      float l2 = linearLuminance(s2);
+      brightSum += s1 * smoothstep(0.55, 1.15, l1) * 1.0;
+      brightSum += s2 * smoothstep(0.50, 1.15, l2) * 0.55;
+      wSum += 1.55;
+    }
+    vec3 glow = brightSum / max(wSum, 1.0);
+    if (u_halationAmount > 0.001) {
+      // Photographic anti-halation layer scatter: warm crimson-orange halo around bright lights
+      vec3 halationTint = vec3(1.0, 0.26, 0.07);
+      rgb += glow * halationTint * (u_halationAmount * 0.85);
+    }
+    if (u_bloomAmount > 0.001) {
+      // Pro-Mist optical highlight bloom: clean neutral-warm diffusion
+      rgb += glow * vec3(1.0, 0.98, 0.95) * (u_bloomAmount * 0.55);
+    }
+  }
 
   // 1. Post-Crop Vignette using superellipse Lp-norm controlled by Roundness
   if (abs(u_vignetteAmount) > 0.0001) {
@@ -1083,6 +1201,7 @@ uniform sampler2D u_afterTex;
 uniform sampler2D u_beforeTex;
 uniform sampler2D u_maskOverlayTex;
 uniform float u_showClipping;
+uniform float u_showFalseColor;
 uniform float u_showMaskOverlay;
 uniform vec3 u_maskOverlayColor;
 uniform float u_maskOverlayOpacity;
@@ -1146,6 +1265,28 @@ void main() {
   }
 
   vec3 displaySrgb = encodeOutputColorSpace(lin, u_colorSpace);
+
+  // Cinema False-Color IRE Exposure Map (Broadcast Monitor Diagnostic)
+  if (!isBeforePixel && u_showFalseColor > 0.5) {
+    float ire = clamp(dot(displaySrgb, vec3(0.2126, 0.7152, 0.0722)) * 100.0, 0.0, 100.0);
+    if (ire < 3.0) {
+      displaySrgb = vec3(0.45, 0.08, 0.78);       // Crushed blacks (Purple)
+    } else if (ire < 12.0) {
+      displaySrgb = vec3(0.10, 0.28, 0.88);       // Deep shadows (Blue)
+    } else if (ire < 22.0) {
+      displaySrgb = vec3(0.10, 0.68, 0.85);       // Shadows (Cyan)
+    } else if (ire >= 38.0 && ire <= 46.0) {
+      displaySrgb = vec3(0.16, 0.78, 0.34);       // 18% Middle Grey (Green)
+    } else if (ire >= 50.0 && ire <= 58.0) {
+      displaySrgb = vec3(0.96, 0.56, 0.70);       // Ideal Skin Tone (Pink)
+    } else if (ire >= 82.0 && ire <= 95.0) {
+      displaySrgb = vec3(0.98, 0.86, 0.14);       // Near-clip Highlights (Yellow)
+    } else if (ire > 95.0) {
+      displaySrgb = vec3(0.95, 0.14, 0.14);       // Clipped Highlights (Red)
+    } else {
+      displaySrgb = vec3(ire / 100.0);            // Neutral monochrome elsewhere
+    }
+  }
 
   // Optional mask overlay (Color / White on Black / Color on B&W / Image on Black)
   if (!isBeforePixel && u_showMaskOverlay > 0.5) {

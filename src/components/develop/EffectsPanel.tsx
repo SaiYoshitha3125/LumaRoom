@@ -29,6 +29,8 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
         grainAmount: 0,
         grainSize: 25,
         grainRoughness: 50,
+        halationAmount: 0,
+        bloomAmount: 0,
       };
     }, true);
   };
@@ -179,6 +181,45 @@ export const EffectsPanel: React.FC<EffectsPanelProps> = ({
               onChange={(v) =>
                 onMutate((d) => {
                   d.effects.grainRoughness = v;
+                }, false)
+              }
+              onCommit={() => onCommit()}
+            />
+          </div>
+
+          {/* Cinema Film Emulation (Halation & Pro-Mist Bloom) */}
+          <div className="space-y-2 pt-2 border-t border-lr-border/60">
+            <span className="block text-[10px] font-semibold uppercase tracking-wider text-lr-muted">
+              Cinema Film Glow
+            </span>
+
+            <EditSlider
+              label="Halation"
+              value={fx.halationAmount ?? 0}
+              min={0}
+              max={100}
+              defaultValue={0}
+              formatValue={(v) => `${v}`}
+              onDragStart={onDragStart}
+              onChange={(v) =>
+                onMutate((d) => {
+                  d.effects.halationAmount = v;
+                }, false)
+              }
+              onCommit={() => onCommit()}
+            />
+
+            <EditSlider
+              label="Pro-Mist Bloom"
+              value={fx.bloomAmount ?? 0}
+              min={0}
+              max={100}
+              defaultValue={0}
+              formatValue={(v) => `${v}`}
+              onDragStart={onDragStart}
+              onChange={(v) =>
+                onMutate((d) => {
+                  d.effects.bloomAmount = v;
                 }, false)
               }
               onCommit={() => onCommit()}

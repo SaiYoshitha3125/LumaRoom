@@ -40,6 +40,7 @@ interface DevelopCanvasProps {
   settings: EditSettings;
   isDragging: boolean;
   showClipping: boolean;
+  showFalseColor?: boolean;
   compareMode: CompareMode;
   cropMode: boolean;
   cropGridOverlay: CropGridOverlay;
@@ -102,6 +103,7 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
   settings,
   isDragging,
   showClipping,
+  showFalseColor = false,
   compareMode,
   cropMode,
   cropGridOverlay,
@@ -140,9 +142,17 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
   const tatSessionRef = useRef<TatDragSession | null>(null);
   const panSessionRef = useRef<PanSession | null>(null);
   const splitDraggingRef = useRef(false);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map()
+  );
+  const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
 
   const [viewportSize, setViewportSize] = useState({ width: 800, height: 600 });
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [pinchScale, setPinchScale] = useState(1);
+  const [holdBefore, setHoldBefore] = useState(false);
   const [splitX, setSplitX] = useState(0.5);
   const [draftGuide, setDraftGuide] = useState<{
     x1: number;
@@ -154,7 +164,9 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
   const latestSettingsRef = useRef(settings);
   const latestDraggingRef = useRef(isDragging);
   const latestClippingRef = useRef(showClipping);
-  const latestCompareRef = useRef(compareMode);
+  const latestFalseColorRef = useRef(showFalseColor);
+  const effectiveCompareMode: CompareMode = holdBefore ? 'before' : compareMode;
+  const latestCompareRef = useRef(effectiveCompareMode);
   const latestCropModeRef = useRef(cropMode);
   const latestSplitXRef = useRef(splitX);
   const latestActiveMaskIdRef = useRef(activeMask?.id ?? null);
@@ -165,7 +177,8 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
   latestSettingsRef.current = settings;
   latestDraggingRef.current = isDragging;
   latestClippingRef.current = showClipping;
-  latestCompareRef.current = compareMode;
+  latestFalseColorRef.current = showFalseColor;
+  latestCompareRef.current = effectiveCompareMode;
   latestCropModeRef.current = cropMode;
   latestSplitXRef.current = splitX;
   latestActiveMaskIdRef.current = activeMask?.id ?? null;
@@ -194,9 +207,11 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
     return () => obs.disconnect();
   }, []);
 
-  // Reset pan when switching photos, entering crop mode, or returning to Fit
+  // Reset pan & pinch zoom when switching photos, entering crop mode, or changing zoom preset
   useEffect(() => {
     setPan({ x: 0, y: 0 });
+    setPinchScale(1);
+    setHoldBefore(false);
   }, [photoId, zoomPreset, cropMode, compareMode]);
 
   const dispatchHistogram = (pipeline: RenderPipeline) => {
@@ -268,6 +283,7 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
         const initialStats = pipeline.render(latestSettingsRef.current, {
           useProxy: latestDraggingRef.current,
           showClipping: latestClippingRef.current,
+          showFalseColor: latestFalseColorRef.current,
           applyCrop: !latestCropModeRef.current,
           compareMode: latestCompareRef.current,
           splitX: latestSplitXRef.current,
@@ -311,6 +327,7 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
       const nextStats = pipeline.render(latestSettingsRef.current, {
         useProxy: latestDraggingRef.current,
         showClipping: latestClippingRef.current,
+        showFalseColor: latestFalseColorRef.current,
         applyCrop: !latestCropModeRef.current,
         compareMode: latestCompareRef.current,
         splitX: latestSplitXRef.current,
@@ -330,8 +347,10 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
     settings,
     isDragging,
     showClipping,
+    showFalseColor,
     cropMode,
     compareMode,
+    holdBefore,
     splitX,
     maskMode,
     activeMask?.id,
@@ -361,7 +380,7 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
     viewportSize.height / effectiveH
   );
 
-  const activeScale = cropMode
+  const baseScale = cropMode
     ? fitScale
     : zoomPreset === 'fit'
       ? fitScale
@@ -370,6 +389,8 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
         : zoomPreset === '100'
           ? 1
           : 2;
+
+  const activeScale = cropMode ? fitScale : baseScale * pinchScale;
 
   const displayW = Math.max(1, Math.round(effectiveW * activeScale));
   const displayH = Math.max(1, Math.round(effectiveH * activeScale));
@@ -392,11 +413,31 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
     return [u, v];
   };
 
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const pipeline = pipelineRef.current;
     if (!pipeline) return;
     const uv = getNormalizedUv(e);
     if (!uv) return;
+
+    // Track active touch pointers for smooth two-finger pinch-to-zoom
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointersRef.current.size === 2 && !cropMode && !maskMode && !spotMode) {
+      clearLongPress();
+      setHoldBefore(false);
+      panSessionRef.current = null;
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStartRef.current = { dist: Math.max(10, dist), scale: pinchScale };
+      return;
+    }
 
     // 1. White Balance Eyedropper
     if (eyedropperActive) {
@@ -445,9 +486,42 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
         originPanY: pan.y,
       };
     }
+
+    // 5. Press-and-hold (>260ms) anywhere on photo for instant Before/After peek (Lightroom Mobile gesture)
+    if (!cropMode && !maskMode && !spotMode && compareMode === 'off') {
+      clearLongPress();
+      longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+      longPressTimerRef.current = window.setTimeout(() => {
+        setHoldBefore(true);
+        panSessionRef.current = null;
+      }, 260);
+    }
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Two-finger pinch-to-zoom update
+    if (activePointersRef.current.size === 2 && pinchStartRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const ratio = dist / pinchStartRef.current.dist;
+      const nextScale = Math.max(0.85, Math.min(4.5, pinchStartRef.current.scale * ratio));
+      setPinchScale(nextScale);
+      return;
+    }
+
+    // Cancel long-press if the user started dragging
+    if (longPressOriginRef.current) {
+      const moved = Math.hypot(
+        e.clientX - longPressOriginRef.current.x,
+        e.clientY - longPressOriginRef.current.y
+      );
+      if (moved > 8) clearLongPress();
+    }
+
     if (tatSessionRef.current) {
       const session = tatSessionRef.current;
       const delta = (session.startY - e.clientY) * 0.7;
@@ -488,7 +562,16 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
     }
   };
 
-  const handleCanvasPointerUp = () => {
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStartRef.current = null;
+    }
+    clearLongPress();
+    if (holdBefore) {
+      setHoldBefore(false);
+    }
+
     if (tatSessionRef.current) {
       tatSessionRef.current = null;
       onTatDragEnd();
@@ -509,6 +592,11 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
 
   const handleDoubleClick = () => {
     if (cropMode || eyedropperActive || tatMode || guidedActive) return;
+    if (pinchScale !== 1) {
+      setPinchScale(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
     onChangeZoomPreset(zoomPreset === 'fit' ? '100' : 'fit');
   };
 
@@ -618,6 +706,13 @@ export const DevelopCanvas: React.FC<DevelopCanvasProps> = ({
                 />
               )}
             </svg>
+          )}
+
+          {/* Instant Press-and-Hold BEFORE Indicator */}
+          {holdBefore && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/75 border border-white/25 text-[11px] font-semibold tracking-wider uppercase text-white pointer-events-none z-30">
+              Before (Release to return)
+            </div>
           )}
 
           {/* Split-Slider Interactive Divider */}

@@ -1,5 +1,7 @@
 /// <reference lib="webworker" />
 
+export const VECTORSCOPE_SIZE = 64;
+
 export interface HistogramWorkerRequest {
   id: number;
   rgbaBuffer: ArrayBuffer;
@@ -11,6 +13,9 @@ export interface HistogramData {
   g: Uint32Array;
   b: Uint32Array;
   luma: Uint32Array;
+  /** 64x64 Cb/Cr chroma scatter density for Skin-Tone Vectorscope */
+  vectorscope?: Uint16Array;
+  vectorscopeMax?: number;
   maxCount: number;
   shadowClipPercent: number;
   highlightClipPercent: number;
@@ -31,6 +36,7 @@ export function computeHistogramBins(
   const g = new Uint32Array(256);
   const b = new Uint32Array(256);
   const luma = new Uint32Array(256);
+  const vectorscope = new Uint16Array(VECTORSCOPE_SIZE * VECTORSCOPE_SIZE);
 
   let shadowClip = 0;
   let highlightClip = 0;
@@ -49,6 +55,25 @@ export function computeHistogramBins(
     const lv = Math.min(255, Math.round(0.2126 * rv + 0.7152 * gv + 0.0722 * bv));
     luma[lv] += 1;
 
+    // Rec.709 Cb / Cr normalized into [-0.5, +0.5] for Vectorscope scatter plot
+    const rn = rv / 255;
+    const gn = gv / 255;
+    const bn = bv / 255;
+    const cb = -0.1146 * rn - 0.3854 * gn + 0.5 * bn;
+    const cr = 0.5 * rn - 0.4542 * gn - 0.0458 * bn;
+    const vx = Math.max(
+      0,
+      Math.min(VECTORSCOPE_SIZE - 1, Math.round((cb + 0.5) * (VECTORSCOPE_SIZE - 1)))
+    );
+    const vy = Math.max(
+      0,
+      Math.min(VECTORSCOPE_SIZE - 1, Math.round((0.5 - cr) * (VECTORSCOPE_SIZE - 1)))
+    );
+    const vIdx = vy * VECTORSCOPE_SIZE + vx;
+    if (vectorscope[vIdx] < 65535) {
+      vectorscope[vIdx] += 1;
+    }
+
     if (rv === 0 && gv === 0 && bv === 0) {
       shadowClip += 1;
     }
@@ -57,8 +82,6 @@ export function computeHistogramBins(
     }
   }
 
-  // Scale vertical axis using bins [2..253] so pure-black or pure-white spikes
-  // don't crush the visible midtone distribution down to 1 pixel tall.
   let maxCount = 1;
   for (let i = 2; i <= 253; i += 1) {
     if (r[i] > maxCount) maxCount = r[i];
@@ -67,10 +90,14 @@ export function computeHistogramBins(
     if (luma[i] > maxCount) maxCount = luma[i];
   }
   if (maxCount === 1) {
-    // Fallback for solid black/white test images
     for (let i = 0; i < 256; i += 1) {
       if (luma[i] > maxCount) maxCount = luma[i];
     }
+  }
+
+  let vectorscopeMax = 1;
+  for (let i = 0; i < vectorscope.length; i += 1) {
+    if (vectorscope[i] > vectorscopeMax) vectorscopeMax = vectorscope[i];
   }
 
   const total = Math.max(1, pixelCount);
@@ -82,6 +109,8 @@ export function computeHistogramBins(
     g,
     b,
     luma,
+    vectorscope,
+    vectorscopeMax,
     maxCount,
     shadowClipPercent,
     highlightClipPercent,
@@ -96,10 +125,14 @@ self.onmessage = (event: MessageEvent<HistogramWorkerRequest>) => {
   const data = computeHistogramBins(rgba, pixelCount);
 
   const response: HistogramWorkerResponse = { id, data };
-  self.postMessage(response, [
+  const transfers: Transferable[] = [
     data.r.buffer,
     data.g.buffer,
     data.b.buffer,
     data.luma.buffer,
-  ]);
+  ];
+  if (data.vectorscope) {
+    transfers.push(data.vectorscope.buffer);
+  }
+  self.postMessage(response, transfers);
 };

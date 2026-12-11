@@ -14,11 +14,14 @@ import {
   Undo2,
   Upload,
 } from 'lucide-react';
+import { EditSlider } from '@/components/shared/EditSlider';
 import { useCatalogStore } from '@/store/useCatalogStore';
 import type { EditSettings, Photo, Preset } from '@/types/models';
 
 interface DevelopLeftPanelProps {
   activePhoto: Photo;
+  presetIntensity: number;
+  onChangePresetIntensity: (val: number) => void;
   onHoverPreset: (preset: Preset | null) => void;
   onOpenCopyDialog: () => void;
   onOpenSyncDialog: () => void;
@@ -26,6 +29,8 @@ interface DevelopLeftPanelProps {
 
 export const DevelopLeftPanel: React.FC<DevelopLeftPanelProps> = ({
   activePhoto,
+  presetIntensity,
+  onChangePresetIntensity,
   onHoverPreset,
   onOpenCopyDialog,
   onOpenSyncDialog,
@@ -152,7 +157,7 @@ export const DevelopLeftPanel: React.FC<DevelopLeftPanelProps> = ({
 
   return (
     <aside
-      className="hidden lg:flex w-60 bg-lr-panel border-r border-lr-border flex-col shrink-0 select-none overflow-y-auto"
+      className="flex w-full lg:w-60 bg-lr-panel lg:border-r border-lr-border flex-col shrink-0 select-none overflow-y-auto"
       aria-label="Develop presets, snapshots, and history"
     >
       {/* Top Quick Workflow Actions: Copy / Paste / Sync */}
@@ -243,9 +248,20 @@ export const DevelopLeftPanel: React.FC<DevelopLeftPanelProps> = ({
 
         {presetsOpen && (
           <div
-            className="px-2 pb-2 space-y-1 max-h-64 overflow-y-auto"
+            className="px-2 pb-2 space-y-1.5 max-h-64 overflow-y-auto"
             onMouseLeave={() => onHoverPreset(null)}
           >
+            <div className="px-1.5 pt-1 pb-1.5 border-b border-lr-border/50">
+              <EditSlider
+                label="Preset Intensity"
+                value={presetIntensity}
+                min={0}
+                max={200}
+                defaultValue={100}
+                formatValue={(v) => `${v}%`}
+                onChange={onChangePresetIntensity}
+              />
+            </div>
             {creatingPreset && (
               <form
                 onSubmit={handleSavePreset}
@@ -315,7 +331,11 @@ export const DevelopLeftPanel: React.FC<DevelopLeftPanelProps> = ({
                             onMouseLeave={() => onHoverPreset(null)}
                             onClick={() => {
                               onHoverPreset(null);
-                              void applyPresetToPhoto(activePhoto.id, preset);
+                              void applyPresetToPhoto(
+                                activePhoto.id,
+                                preset,
+                                presetIntensity
+                              );
                             }}
                             className="flex-1 text-left px-2 py-1 text-xs text-lr-text/90 hover:text-white truncate"
                           >

@@ -2,33 +2,86 @@
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
-    android:viewportHeight="108"
-    android:viewportWidth="108">
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Diamond brushed-titanium lens body (centered within 66dp adaptive safe zone) -->
     <path
-        android:fillType="evenOdd"
-        android:pathData="M32,64C32,64 38.39,52.99 44.13,50.95C51.37,48.37 70.14,49.57 70.14,49.57L108.26,87.69L108,109.01L75.97,107.97L32,64Z"
-        android:strokeColor="#00000000"
-        android:strokeWidth="1">
+        android:pathData="M54,20 L88,54 L54,88 L20,54 Z"
+        android:strokeColor="#8E98A8"
+        android:strokeWidth="1.8">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="78.5885"
-                android:endY="90.9159"
-                android:startX="48.7653"
-                android:startY="61.0927"
+                android:startX="26"
+                android:startY="26"
+                android:endX="82"
+                android:endY="82"
                 android:type="linear">
-                <item
-                    android:color="#44000000"
-                    android:offset="0.0" />
-                <item
-                    android:color="#00000000"
-                    android:offset="1.0" />
+                <item android:color="#525866" android:offset="0.0" />
+                <item android:color="#272B33" android:offset="0.55" />
+                <item android:color="#181A20" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Faceted crystal L-prism along lower-left edge -->
+    <path android:pathData="M20,54 L38,39 L41,65 L54,88 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="20"
+                android:startY="45"
+                android:endX="54"
+                android:endY="88"
+                android:type="linear">
+                <item android:color="#E0F2FE" android:offset="0.0" />
+                <item android:color="#93C5FD" android:offset="0.45" />
+                <item android:color="#FDE68A" android:offset="0.8" />
+                <item android:color="#FFFFFF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
     <path
-        android:fillColor="#FFFFFF"
-        android:fillType="nonZero"
-        android:pathData="M66.94,46.02L66.94,46.02C72.44,50.07 76,56.61 76,64L32,64C32,56.61 35.56,50.11 40.98,46.06L36.18,41.19C35.45,40.45 35.45,39.3 36.18,38.56C36.91,37.81 38.05,37.81 38.78,38.56L44.25,44.05C47.18,42.57 50.48,41.71 54,41.71C57.48,41.71 60.78,42.57 63.68,44.05L69.11,38.56C69.84,37.81 70.98,37.81 71.71,38.56C72.44,39.3 72.44,40.45 71.71,41.19L66.94,46.02ZM62.94,56.92C64.08,56.92 65,56.01 65,54.88C65,53.76 64.08,52.85 62.94,52.85C61.8,52.85 60.88,53.76 60.88,54.88C60.88,56.01 61.8,56.92 62.94,56.92ZM45.06,56.92C46.2,56.92 47.13,56.01 47.13,54.88C47.13,53.76 46.2,52.85 45.06,52.85C43.92,52.85 43,53.76 43,54.88C43,56.01 43.92,56.92 45.06,56.92Z"
-        android:strokeColor="#00000000"
-        android:strokeWidth="1" />
+        android:fillColor="#CFE4FA"
+        android:fillAlpha="0.72"
+        android:pathData="M54,88 L41,65 L68,69 Z" />
+
+    <!-- Aperture ring + 6 iris blades -->
+    <path
+        android:fillColor="#14161B"
+        android:strokeColor="#64748B"
+        android:strokeWidth="1.6"
+        android:pathData="M54,36 A17,17 0 1,1 53.99,36 Z" />
+    <path android:fillColor="#262B35" android:pathData="M54,38 L65,44 L57,48 L48,43 Z" />
+    <path android:fillColor="#262B35" android:pathData="M67,46 L67,60 L59,56 L59,47 Z" />
+    <path android:fillColor="#262B35" android:pathData="M65,62 L54,68 L51,60 L60,57 Z" />
+    <path android:fillColor="#262B35" android:pathData="M54,68 L43,62 L51,58 L60,63 Z" />
+    <path android:fillColor="#262B35" android:pathData="M41,60 L41,46 L49,50 L49,59 Z" />
+    <path android:fillColor="#262B35" android:pathData="M43,44 L54,38 L57,46 L48,49 Z" />
+    <path android:fillColor="#0E1014" android:pathData="M54,47 L59.5,50 L59.5,56 L54,59 L48.5,56 L48.5,50 Z" />
+
+    <!-- Warm-amber to electric-cyan refracted optical light beam -->
+    <path
+        android:pathData="M34,71 L74,34"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.4">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="34"
+                android:startY="71"
+                android:endX="74"
+                android:endY="34"
+                android:type="linear">
+                <item android:color="#00FB923C" android:offset="0.0" />
+                <item android:color="#F59E0B" android:offset="0.25" />
+                <item android:color="#FFFBEB" android:offset="0.52" />
+                <item android:color="#38BDF8" android:offset="0.78" />
+                <item android:color="#000EA5E9" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M40,65.5 L68,39.5"
+        android:strokeColor="#E6FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.4" />
 </vector>

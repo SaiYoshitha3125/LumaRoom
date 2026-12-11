@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Upload, X } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  Flag,
+  FolderOpen,
+  Info,
+  SlidersHorizontal,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { filterAndSortPhotos } from '@/lib/exif';
 import { extractFilesFromDataTransfer } from '@/lib/fileDrop';
 import { DEFAULT_COPY_GROUPS } from '@/lib/presets';
@@ -32,6 +43,9 @@ function isTypingTarget(target: EventTarget | null): boolean {
 
 export const LibraryModule: React.FC = () => {
   const [isDragging, setIsDragging] = useState(false);
+  const [mobileDrawer, setMobileDrawer] = useState<'catalog' | 'info' | null>(
+    null
+  );
   const dragDepthRef = useRef(0);
 
   const photos = useCatalogStore((s) => s.photos);
@@ -57,6 +71,8 @@ export const LibraryModule: React.FC = () => {
   const setColorLabelForSelection = useCatalogStore(
     (s) => s.setColorLabelForSelection
   );
+  const createVirtualCopy = useCatalogStore((s) => s.createVirtualCopy);
+  const deleteSelectedPhotos = useCatalogStore((s) => s.deleteSelectedPhotos);
   const dismissNotice = useCatalogStore((s) => s.dismissNotice);
 
   const visiblePhotos = useMemo(() => {
@@ -218,9 +234,32 @@ export const LibraryModule: React.FC = () => {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <LeftCatalogPanel />
+      {/* Desktop Left Catalog Sidebar */}
+      <div className="hidden md:flex shrink-0">
+        <LeftCatalogPanel />
+      </div>
 
-      <main className="flex-1 flex flex-col min-w-0">
+      <main className="flex-1 flex flex-col min-w-0 relative">
+        {/* Mobile Quick Drawer Triggers */}
+        <div className="md:hidden flex items-center justify-between gap-2 px-2.5 py-1.5 bg-lr-panel border-b border-lr-border shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileDrawer('catalog')}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-lr-surface border border-lr-border text-xs text-lr-text"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-lr-accent" />
+            <span>Catalog &amp; Collections</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileDrawer('info')}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-lr-surface border border-lr-border text-xs text-lr-text"
+          >
+            <Info className="w-3.5 h-3.5 text-lr-accent" />
+            <span>EXIF &amp; Info</span>
+          </button>
+        </div>
+
         <FilterBar visibleCount={visiblePhotos.length} />
 
         {/* Import Progress Banner */}
@@ -275,9 +314,106 @@ export const LibraryModule: React.FC = () => {
         ) : (
           <LoupeView photos={visiblePhotos} />
         )}
+
+        {/* Mobile Floating Selection Action Bar */}
+        {selectedIds.length > 0 && (
+          <div className="md:hidden shrink-0 bg-lr-panel/95 border-t border-lr-border px-2 py-1.5 flex items-center justify-around gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveModule('develop')}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-lr-accent text-white text-xs font-medium"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Edit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void setFlagForSelection('pick')}
+              className="p-1.5 rounded bg-lr-surface text-lr-text"
+              aria-label="Pick selected"
+            >
+              <Flag className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void setRatingForSelection(5)}
+              className="p-1.5 rounded bg-lr-surface text-amber-400"
+              aria-label="Rate 5 stars"
+            >
+              <Star className="w-3.5 h-3.5 fill-amber-400" />
+            </button>
+            {activePhotoId && (
+              <button
+                type="button"
+                onClick={() => void createVirtualCopy(activePhotoId)}
+                className="p-1.5 rounded bg-lr-surface text-lr-text"
+                aria-label="Create Virtual Copy"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveModule('export')}
+              className="p-1.5 rounded bg-lr-surface text-lr-text"
+              aria-label="Export selected"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void deleteSelectedPhotos()}
+              className="p-1.5 rounded bg-lr-surface text-rose-400"
+              aria-label="Delete selected"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </main>
 
-      <MetadataPanel />
+      {/* Desktop Right Metadata Sidebar */}
+      <div className="hidden md:flex shrink-0">
+        <MetadataPanel />
+      </div>
+
+      {/* Mobile Slide-Over Catalog / EXIF Drawer */}
+      {mobileDrawer && (
+        <div
+          className="md:hidden fixed inset-0 z-40 bg-black/70 flex"
+          onClick={() => setMobileDrawer(null)}
+        >
+          <div
+            className={`bg-lr-panel h-full max-w-[85vw] flex flex-col shadow-2xl ${
+              mobileDrawer === 'info' ? 'ml-auto' : ''
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-3 py-2 border-b border-lr-border flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-white">
+                {mobileDrawer === 'catalog'
+                  ? 'Catalog & Collections'
+                  : 'Photo EXIF & Info'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileDrawer(null)}
+                aria-label="Close drawer"
+                className="p-1 rounded text-lr-muted hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto flex">
+              {mobileDrawer === 'catalog' ? (
+                <LeftCatalogPanel />
+              ) : (
+                <MetadataPanel />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Full-viewport Drop Overlay */}
       {isDragging && (

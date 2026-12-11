@@ -1,16 +1,28 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   ChevronLeft,
   ChevronRight,
   Columns2,
   Crop,
   Eraser,
+  Film,
+  History,
+  Palette,
+  QrCode,
+  Redo2,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
   SplitSquareHorizontal,
+  Sun,
+  TrendingUp,
+  Undo2,
+  Wand2,
 } from 'lucide-react';
 import { CopySyncDialog } from '@/components/shared/CopySyncDialog';
+import { EditSlider } from '@/components/shared/EditSlider';
+import { RecipeShareModal } from '@/components/shared/RecipeShareModal';
 import type { CompareMode } from '@/gl/RenderPipeline';
 import { solveGuidedUpright } from '@/lib/geometryMath';
 import { cloneMask } from '@/lib/maskHelpers';
@@ -26,6 +38,7 @@ import type {
 import type { HistogramData } from '@/workers/histogram.worker';
 import { BasicPanel } from './BasicPanel';
 import { CalibrationPanel } from './CalibrationPanel';
+import { CinemaLookPanel } from './CinemaLookPanel';
 import { ColorGradingPanel } from './ColorGradingPanel';
 import { CropPanel, type CropGridOverlay } from './CropPanel';
 import { DetailPanel } from './DetailPanel';
@@ -48,6 +61,37 @@ const GRID_OVERLAY_CYCLE: CropGridOverlay[] = [
   'golden',
   'diagonal',
   'none',
+];
+
+type MobileToolTab =
+  | 'presets'
+  | 'light'
+  | 'color'
+  | 'curve'
+  | 'look'
+  | 'fx'
+  | 'crop'
+  | 'mask'
+  | 'spot'
+  | 'scope'
+  | 'history';
+
+const MOBILE_TOOL_TABS: Array<{
+  id: MobileToolTab;
+  label: string;
+  icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'presets', label: 'Presets', icon: Wand2 },
+  { id: 'light', label: 'Light', icon: Sun },
+  { id: 'color', label: 'Color', icon: Palette },
+  { id: 'curve', label: 'Curve', icon: TrendingUp },
+  { id: 'look', label: 'LUT/Match', icon: Film },
+  { id: 'fx', label: 'Film/FX', icon: Sparkles },
+  { id: 'mask', label: 'Mask', icon: SlidersHorizontal },
+  { id: 'crop', label: 'Crop', icon: Crop },
+  { id: 'spot', label: 'Spot', icon: Eraser },
+  { id: 'scope', label: 'Scope', icon: Activity },
+  { id: 'history', label: 'History', icon: History },
 ];
 
 export const DevelopModule: React.FC = () => {
@@ -85,13 +129,20 @@ export const DevelopModule: React.FC = () => {
   const [cropGridOverlay, setCropGridOverlay] =
     useState<CropGridOverlay>('thirds');
   const [showClipping, setShowClipping] = useState(false);
+  const [showFalseColor, setShowFalseColor] = useState(false);
   const [compareMode, setCompareMode] = useState<CompareMode>('off');
   const [zoomPreset, setZoomPreset] = useState<ZoomPreset>('fit');
   const [histogram, setHistogram] = useState<HistogramData | null>(null);
   const [hoveredPreset, setHoveredPreset] = useState<Preset | null>(null);
+  const [presetIntensity, setPresetIntensity] = useState(100);
   const [dialogMode, setDialogMode] = useState<'copy' | 'sync' | null>(null);
+  const [showRecipeQr, setShowRecipeQr] = useState(false);
+  const [mobileTool, setMobileTool] = useState<MobileToolTab | null>('light');
 
   const photos = useCatalogStore((s) => s.photos);
+  const presets = useCatalogStore((s) => s.presets);
+  const applyPresetToPhoto = useCatalogStore((s) => s.applyPresetToPhoto);
+  const importSidecarToPhoto = useCatalogStore((s) => s.importSidecarToPhoto);
   const activePhotoId = useCatalogStore((s) => s.activePhotoId);
   const selectedIds = useCatalogStore((s) => s.selectedIds);
   const selectPhoto = useCatalogStore((s) => s.selectPhoto);
@@ -128,8 +179,12 @@ export const DevelopModule: React.FC = () => {
   const displayedSettings = useMemo(() => {
     if (!activePhoto) return null;
     if (!hoveredPreset) return activePhoto.editSettings;
-    return applyPresetToSettings(activePhoto.editSettings, hoveredPreset.settings);
-  }, [activePhoto, hoveredPreset]);
+    return applyPresetToSettings(
+      activePhoto.editSettings,
+      hoveredPreset.settings,
+      presetIntensity
+    );
+  }, [activePhoto, hoveredPreset, presetIntensity]);
 
   // Keyboard shortcuts for Develop module + Workflow (Undo/Redo/Copy/Paste)
   useEffect(() => {
@@ -265,6 +320,9 @@ export const DevelopModule: React.FC = () => {
       } else if (lower === 'j') {
         e.preventDefault();
         setShowClipping((prev) => !prev);
+      } else if (lower === 'f') {
+        e.preventDefault();
+        setShowFalseColor((prev) => !prev);
       } else if (e.key === 'ArrowLeft' && currentIndex > 0) {
         e.preventDefault();
         selectPhoto(photos[currentIndex - 1].id, 'single');
@@ -467,21 +525,101 @@ export const DevelopModule: React.FC = () => {
     activeMask?.components[0] ??
     null;
 
+  const handleSelectMobileTool = (tab: MobileToolTab) => {
+    const next = mobileTool === tab ? null : tab;
+    setMobileTool(next);
+    setCropMode(next === 'crop');
+    setMaskMode(next === 'mask');
+    setSpotMode(next === 'spot');
+    if (next !== 'light') setEyedropperActive(false);
+    if (next !== 'color') setTatMode(null);
+    if (next !== 'crop') setGuidedActive(false);
+  };
+
   return (
     <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-      {/* Left Panel: Presets (Hover Preview), Snapshots, History, Photos */}
-      <DevelopLeftPanel
-        activePhoto={activePhoto}
-        onHoverPreset={setHoveredPreset}
-        onOpenCopyDialog={() => setDialogMode('copy')}
-        onOpenSyncDialog={() => setDialogMode('sync')}
-      />
+      {/* Desktop Left Panel: Presets (Hover Preview), Snapshots, History, Photos */}
+      <div className="hidden lg:flex shrink-0">
+        <DevelopLeftPanel
+          activePhoto={activePhoto}
+          presetIntensity={presetIntensity}
+          onChangePresetIntensity={setPresetIntensity}
+          onHoverPreset={setHoveredPreset}
+          onOpenCopyDialog={() => setDialogMode('copy')}
+          onOpenSyncDialog={() => setDialogMode('sync')}
+        />
+      </div>
 
       {/* Center: WebGL2 Canvas + Zoom & Before/After Toolbar */}
-      <main className="flex-1 flex flex-col min-w-0 min-h-[260px] relative">
+      <main className="flex-1 flex flex-col min-w-0 min-h-0 relative">
+        {/* Mobile Quick Action Header Bar */}
+        <div className="md:hidden shrink-0 bg-lr-panel border-b border-lr-border px-2 py-1 flex items-center justify-between gap-1 text-xs">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void undoEdit(activePhoto.id)}
+              className="p-1.5 rounded bg-lr-surface text-lr-text active:bg-lr-elevated"
+              aria-label="Undo edit"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void redoEdit(activePhoto.id)}
+              className="p-1.5 rounded bg-lr-surface text-lr-text active:bg-lr-elevated"
+              aria-label="Redo edit"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={histogram === null}
+              onClick={handleAutoTone}
+              className="px-2 py-1 rounded bg-lr-surface disabled:opacity-40 text-[11px] font-medium text-lr-accent"
+            >
+              Auto
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowFalseColor((v) => !v)}
+              className={`px-1.5 py-1 rounded text-[10px] font-mono border ${
+                showFalseColor
+                  ? 'bg-emerald-600 border-emerald-500 text-white'
+                  : 'bg-lr-surface border-lr-border text-lr-muted'
+              }`}
+            >
+              IRE
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setCompareMode((m) => (m === 'split' ? 'off' : 'split'))
+              }
+              className={`px-1.5 py-1 rounded text-[10px] border ${
+                compareMode === 'split'
+                  ? 'bg-lr-accent border-lr-accent text-white'
+                  : 'bg-lr-surface border-lr-border text-lr-muted'
+              }`}
+            >
+              Split
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowRecipeQr(true)}
+              className="p-1.5 rounded bg-lr-surface border border-lr-border text-lr-text"
+              aria-label="Share recipe QR"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
         {hoveredPreset && (
-          <div className="absolute top-3 left-3 z-30 px-2.5 py-1 rounded bg-black/80 border border-lr-accent text-[11px] text-white pointer-events-none">
-            Previewing Preset: {hoveredPreset.name}
+          <div className="absolute top-12 md:top-3 left-3 z-30 px-2.5 py-1 rounded bg-black/80 border border-lr-accent text-[11px] text-white pointer-events-none">
+            Previewing Preset: {hoveredPreset.name} ({presetIntensity}%)
           </div>
         )}
 
@@ -494,6 +632,7 @@ export const DevelopModule: React.FC = () => {
           settings={displayedSettings}
           isDragging={isDraggingSlider || hoveredPreset !== null}
           showClipping={showClipping}
+          showFalseColor={showFalseColor}
           compareMode={compareMode}
           cropMode={cropMode}
           cropGridOverlay={cropGridOverlay}
@@ -532,8 +671,8 @@ export const DevelopModule: React.FC = () => {
           onHistogramUpdate={setHistogram}
         />
 
-        {/* Bottom Develop Viewport Toolbar */}
-        <div className="min-h-9 bg-lr-panel border-t border-lr-border px-3 py-1 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+        {/* Desktop Bottom Develop Viewport Toolbar */}
+        <div className="hidden md:flex min-h-9 bg-lr-panel border-t border-lr-border px-3 py-1 flex-wrap items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
@@ -652,16 +791,292 @@ export const DevelopModule: React.FC = () => {
         </div>
       </main>
 
-      {/* Right Panel: Histogram + Tools Strip + Panels 2..9 */}
+      {/* Mobile Lightroom-Style Collapsible Tool Tray + Bottom Horizontal Tool Dock */}
+      <div className="md:hidden shrink-0 flex flex-col bg-lr-panel border-t border-lr-border">
+        {mobileTool && (
+          <div className="max-h-[40vh] overflow-y-auto border-b border-lr-border">
+            {mobileTool === 'presets' && (
+              <div className="p-3 space-y-3">
+                <EditSlider
+                  label="Preset Intensity"
+                  value={presetIntensity}
+                  min={0}
+                  max={200}
+                  defaultValue={100}
+                  formatValue={(v) => `${v}%`}
+                  onChange={setPresetIntensity}
+                />
+                <div className="flex gap-2 overflow-x-auto pb-1.5">
+                  {presets.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        void applyPresetToPhoto(
+                          activePhoto.id,
+                          preset,
+                          presetIntensity
+                        )
+                      }
+                      className="shrink-0 w-28 px-2.5 py-2 rounded-md bg-lr-canvas hover:bg-lr-elevated border border-lr-border text-left"
+                    >
+                      <div className="text-[10px] uppercase tracking-wider text-lr-accent truncate">
+                        {preset.group}
+                      </div>
+                      <div className="text-xs font-medium text-white truncate mt-0.5">
+                        {preset.name}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {mobileTool === 'light' && (
+              <BasicPanel
+                settings={activePhoto.editSettings}
+                eyedropperActive={eyedropperActive}
+                onToggleEyedropper={() => {
+                  setTatMode(null);
+                  setGuidedActive(false);
+                  setCropMode(false);
+                  setEyedropperActive((prev) => !prev);
+                }}
+                onAutoTone={handleAutoTone}
+                canAutoTone={histogram !== null}
+                onDragStart={() => setIsDraggingSlider(true)}
+                onChange={handleSliderChange}
+                onCommit={(patch) => handleSliderCommit('Basic Adjustment', patch)}
+                onResetBasic={handleResetBasic}
+              />
+            )}
+
+            {mobileTool === 'color' && (
+              <>
+                <HslPanel
+                  settings={activePhoto.editSettings}
+                  tatMode={tatMode}
+                  onToggleTat={(mode) => {
+                    setEyedropperActive(false);
+                    setGuidedActive(false);
+                    setCropMode(false);
+                    setTatMode((prev) => (prev === mode ? null : mode));
+                  }}
+                  onDragStart={() => setIsDraggingSlider(true)}
+                  onMutate={(r, p) => handleMutate(r, p, 'HSL / Color')}
+                  onCommit={() => handleSliderCommit('HSL / Color')}
+                />
+                <ColorGradingPanel
+                  settings={activePhoto.editSettings}
+                  onDragStart={() => setIsDraggingSlider(true)}
+                  onMutate={(r, p) => handleMutate(r, p, 'Color Grading')}
+                  onCommit={() => handleSliderCommit('Color Grading')}
+                />
+              </>
+            )}
+
+            {mobileTool === 'curve' && (
+              <ToneCurvePanel
+                settings={activePhoto.editSettings}
+                onDragStart={() => setIsDraggingSlider(true)}
+                onMutate={(r, p) => handleMutate(r, p, 'Tone Curve')}
+                onCommit={() => handleSliderCommit('Tone Curve')}
+              />
+            )}
+
+            {mobileTool === 'look' && (
+              <CinemaLookPanel
+                settings={activePhoto.editSettings}
+                defaultOpen
+                onDragStart={() => setIsDraggingSlider(true)}
+                onMutate={(r, p, label) =>
+                  handleMutate(r, p, label ?? 'Cinema Look')
+                }
+                onCommit={(label) => handleSliderCommit(label)}
+                onOpenRecipeQr={() => setShowRecipeQr(true)}
+              />
+            )}
+
+            {mobileTool === 'fx' && (
+              <>
+                <EffectsPanel
+                  settings={activePhoto.editSettings}
+                  onDragStart={() => setIsDraggingSlider(true)}
+                  onMutate={(r, p) => handleMutate(r, p, 'Effects')}
+                  onCommit={() => handleSliderCommit('Effects')}
+                />
+                <DetailPanel
+                  settings={activePhoto.editSettings}
+                  onDragStart={() => setIsDraggingSlider(true)}
+                  onMutate={(r, p) => handleMutate(r, p, 'Detail')}
+                  onCommit={() => handleSliderCommit('Detail')}
+                />
+                <CalibrationPanel
+                  settings={activePhoto.editSettings}
+                  onMutate={(r, p) => handleMutate(r, p, 'Camera Calibration')}
+                />
+              </>
+            )}
+
+            {mobileTool === 'crop' && (
+              <>
+                <CropPanel
+                  crop={activePhoto.editSettings.crop}
+                  imageWidth={activePhoto.width}
+                  imageHeight={activePhoto.height}
+                  gridOverlay={cropGridOverlay}
+                  onChangeGridOverlay={setCropGridOverlay}
+                  onDragStart={() => setIsDraggingSlider(true)}
+                  onChangeCrop={handleChangeCrop}
+                  onDone={() => handleSelectMobileTool('crop')}
+                />
+                <TransformPanel
+                  settings={activePhoto.editSettings}
+                  guidedActive={guidedActive}
+                  onToggleGuided={() => setGuidedActive((prev) => !prev)}
+                  onClearGuides={() =>
+                    handleMutate(
+                      (d) => {
+                        d.transform.guidedLines = [];
+                        d.transform.rotate = 0;
+                        d.transform.vertical = 0;
+                        d.transform.horizontal = 0;
+                      },
+                      true,
+                      'Reset Guided Upright'
+                    )
+                  }
+                  onDragStart={() => setIsDraggingSlider(true)}
+                  onMutate={(r, p) => handleMutate(r, p, 'Transform')}
+                  onCommit={() => handleSliderCommit('Transform')}
+                />
+              </>
+            )}
+
+            {mobileTool === 'mask' && (
+              <MaskingPanel
+                masks={activePhoto.editSettings.masks}
+                activeMaskId={activeMask?.id ?? null}
+                activeComponentId={activeMaskComp?.id ?? null}
+                showMaskOverlay={showMaskOverlay}
+                overlayConfig={maskOverlayConfig}
+                brushConfig={brushConfig}
+                clipboardCount={maskClipboard?.masks.length ?? 0}
+                onChangeBrushConfig={setBrushConfig}
+                onChangeOverlayConfig={setMaskOverlayConfig}
+                onToggleMaskOverlay={() => setShowMaskOverlay((prev) => !prev)}
+                onSelectMask={(mid, cid) => {
+                  setActiveMaskId(mid);
+                  setActiveMaskCompId(cid ?? null);
+                }}
+                onSelectComponent={setActiveMaskCompId}
+                onCopyMasks={(masksToCopy) =>
+                  copyMasksToClipboard(activePhoto.filename, masksToCopy)
+                }
+                onPasteMasks={handlePasteMasks}
+                onMutateMasks={handleMutateMasks}
+                onDragStart={() => setIsDraggingSlider(true)}
+                onCommit={(label) => handleSliderCommit(label)}
+                onDone={() => handleSelectMobileTool('mask')}
+              />
+            )}
+
+            {mobileTool === 'spot' && (
+              <SpotRemovalPanel
+                spots={activePhoto.editSettings.spots}
+                selectedSpotId={selectedSpotId}
+                brush={spotBrush}
+                onChangeBrush={setSpotBrush}
+                onSelectSpot={setSelectedSpotId}
+                onUpdateSpot={handleUpdateSpot}
+                onDeleteSpot={(id) => {
+                  handleMutate(
+                    (d) => {
+                      d.spots = d.spots.filter((s) => s.id !== id);
+                    },
+                    true,
+                    'Delete Spot'
+                  );
+                  if (selectedSpotId === id) setSelectedSpotId(null);
+                }}
+                onClearAll={() => {
+                  handleMutate(
+                    (d) => {
+                      d.spots = [];
+                    },
+                    true,
+                    'Clear All Spots'
+                  );
+                  setSelectedSpotId(null);
+                }}
+                onDragStart={() => setIsDraggingSlider(true)}
+                onDone={() => handleSelectMobileTool('spot')}
+              />
+            )}
+
+            {mobileTool === 'scope' && (
+              <HistogramPanel
+                photo={activePhoto}
+                histogram={histogram}
+                showClipping={showClipping}
+                showFalseColor={showFalseColor}
+                onToggleClipping={() => setShowClipping((prev) => !prev)}
+                onToggleFalseColor={() => setShowFalseColor((prev) => !prev)}
+              />
+            )}
+
+            {mobileTool === 'history' && (
+              <DevelopLeftPanel
+                activePhoto={activePhoto}
+                presetIntensity={presetIntensity}
+                onChangePresetIntensity={setPresetIntensity}
+                onHoverPreset={setHoveredPreset}
+                onOpenCopyDialog={() => setDialogMode('copy')}
+                onOpenSyncDialog={() => setDialogMode('sync')}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Horizontal Scrollable Mobile Tool Dock */}
+        <div
+          className="flex items-center gap-1 px-2 py-1.5 overflow-x-auto select-none bg-lr-canvas/90"
+          role="toolbar"
+          aria-label="Mobile Develop tools"
+        >
+          {MOBILE_TOOL_TABS.map(({ id, label, icon: Icon }) => {
+            const active = mobileTool === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleSelectMobileTool(id)}
+                className={`shrink-0 flex flex-col items-center gap-0.5 px-2.5 py-1 rounded-md text-[10px] font-medium transition-colors ${
+                  active
+                    ? 'bg-lr-accent text-white'
+                    : 'text-lr-muted hover:text-white bg-lr-panel/70'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Desktop Right Panel: Histogram + Tools Strip + Panels 2..10 */}
       <aside
-        className="w-full md:w-72 h-72 md:h-auto bg-lr-panel border-t md:border-t-0 md:border-l border-lr-border flex flex-col shrink-0 overflow-y-auto"
+        className="hidden md:flex md:w-72 bg-lr-panel border-l border-lr-border flex-col shrink-0 overflow-y-auto"
         aria-label="Develop editing panels"
       >
         <HistogramPanel
           photo={activePhoto}
           histogram={histogram}
           showClipping={showClipping}
+          showFalseColor={showFalseColor}
           onToggleClipping={() => setShowClipping((prev) => !prev)}
+          onToggleFalseColor={() => setShowFalseColor((prev) => !prev)}
         />
 
         {/* Tools Strip */}
@@ -856,6 +1271,16 @@ export const DevelopModule: React.FC = () => {
           onCommit={() => handleSliderCommit('Color Grading')}
         />
 
+        <CinemaLookPanel
+          settings={activePhoto.editSettings}
+          onDragStart={() => setIsDraggingSlider(true)}
+          onMutate={(r, p, label) =>
+            handleMutate(r, p, label ?? 'Cinema Look')
+          }
+          onCommit={(label) => handleSliderCommit(label)}
+          onOpenRecipeQr={() => setShowRecipeQr(true)}
+        />
+
         <DetailPanel
           settings={activePhoto.editSettings}
           onDragStart={() => setIsDraggingSlider(true)}
@@ -928,6 +1353,22 @@ export const DevelopModule: React.FC = () => {
               void syncSettingsAcrossSelection(activePhoto.id, groups);
             }
           }}
+        />
+      )}
+
+      {/* Share / Import Edit Recipe QR Code Modal */}
+      {showRecipeQr && (
+        <RecipeShareModal
+          photoFilename={activePhoto.filename}
+          settings={activePhoto.editSettings}
+          onApplyRecipe={(patch) => {
+            void importSidecarToPhoto(
+              activePhoto.id,
+              patch,
+              'Apply Shared Recipe'
+            );
+          }}
+          onClose={() => setShowRecipeQr(false)}
         />
       )}
     </div>

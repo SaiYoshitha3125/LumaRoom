@@ -77,7 +77,7 @@ export const EditSlider: React.FC<EditSliderProps> = ({
       </div>
 
       <Slider.Root
-        className="relative flex items-center select-none touch-none w-full h-5 cursor-pointer"
+        className="relative flex items-center select-none touch-none w-full h-7 md:h-5 cursor-pointer"
         value={[value]}
         min={min}
         max={max}
@@ -112,7 +112,7 @@ export const EditSlider: React.FC<EditSliderProps> = ({
         </Slider.Track>
         <Slider.Thumb
           aria-label={label}
-          className="block w-3.5 h-3.5 bg-lr-text hover:bg-white border border-black/60 rounded-full shadow focus:outline-none focus:ring-2 focus:ring-lr-accent"
+          className="block w-5 h-5 md:w-3.5 md:h-3.5 bg-lr-text hover:bg-white border border-black/60 rounded-full shadow focus:outline-none focus:ring-2 focus:ring-lr-accent"
         />
       </Slider.Root>
     </div>

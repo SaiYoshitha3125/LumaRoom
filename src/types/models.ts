@@ -130,6 +130,33 @@ export interface AdjustmentMask {
   adjustments: LocalAdjustments;
 }
 
+export interface CubeLutSettings {
+  name: string;
+  size: number;      // e.g. 17 or 33
+  data: number[];    // flattened RGB [0..1], length = size^3 * 3
+  intensity: number; // [0, 100]
+}
+
+export interface ColorMatchSettings {
+  referenceName: string;
+  meanL: number;
+  meanA: number;
+  meanB: number;
+  stdL: number;
+  stdA: number;
+  stdB: number;
+  intensity: number; // [0, 100]
+}
+
+export interface ExportFrameSettings {
+  enabled: boolean;
+  style: 'polaroid' | 'gallery' | 'film-strip';
+  aspect: 'original' | '4:5' | '9:16' | '1:1';
+  showExif: boolean;
+  backgroundColor: string;
+  caption?: string;
+}
+
 export type CameraProfile =
   | 'Neutral'
   | 'Standard'
@@ -210,6 +237,8 @@ export interface EditSettings {
     grainAmount: number;       // [0, 100]
     grainSize: number;         // [0, 100]
     grainRoughness: number;    // [0, 100]
+    halationAmount?: number;   // [0, 100] Cinema warm highlight halation
+    bloomAmount?: number;      // [0, 100] Pro-Mist highlight bloom
   };
 
   // 8. Calibration
@@ -220,6 +249,10 @@ export interface EditSettings {
   // 9. Local & Spot tools
   spots: SpotRemovalItem[];
   masks: AdjustmentMask[];
+
+  // 10. Cinema 3D LUT & Reference Color Match
+  lut?: CubeLutSettings | null;
+  colorMatch?: ColorMatchSettings | null;
 }
 
 export interface Photo {
@@ -338,6 +371,7 @@ export interface ExportPreset {
     opacity: number;
     size: number;
   };
+  frame?: ExportFrameSettings;
 }
 
 export type SortField = 'captureDate' | 'filename' | 'rating' | 'hasEdits' | 'importedAt';
@@ -452,11 +486,15 @@ export function createDefaultEditSettings(): EditSettings {
       grainAmount: 0,
       grainSize: 25,
       grainRoughness: 50,
+      halationAmount: 0,
+      bloomAmount: 0,
     },
     calibration: {
       profile: 'Standard',
     },
     spots: [],
     masks: [],
+    lut: null,
+    colorMatch: null,
   };
 }

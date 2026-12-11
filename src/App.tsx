@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { TopBar } from '@/components/shared/TopBar';
+import { MobileBottomNav } from '@/components/shared/MobileBottomNav';
 import { ShortcutsModal } from '@/components/shared/ShortcutsModal';
 import { LibraryModule } from '@/components/library/LibraryModule';
 import { DevelopModule } from '@/components/develop/DevelopModule';
@@ -43,7 +44,7 @@ export const App: React.FC = () => {
 
   return (
     <Tooltip.Provider delayDuration={300}>
-      <div className="h-screen w-screen flex flex-col bg-lr-canvas text-lr-text overflow-hidden">
+      <div className="h-[100dvh] w-screen flex flex-col bg-lr-canvas text-lr-text overflow-hidden">
         <TopBar onOpenShortcuts={() => setShowShortcuts(true)} />
 
         {!initialized ? (
@@ -57,6 +58,8 @@ export const App: React.FC = () => {
         ) : (
           <ExportModule />
         )}
+
+        <MobileBottomNav />
 
         {showShortcuts && (
           <ShortcutsModal onClose={() => setShowShortcuts(false)} />

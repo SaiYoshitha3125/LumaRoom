@@ -25,8 +25,9 @@ const SECTIONS: Array<{
   {
     title: 'Develop Viewport & Tools',
     items: [
-      ['\\', 'Toggle Before / After comparison'],
+      ['\\', 'Toggle Before / After comparison (or Hold photo on mobile)'],
       ['J', 'Toggle shadow & highlight clipping overlay'],
+      ['F', 'Toggle Cinema False-Color IRE exposure map'],
       ['W', 'White Balance Eyedropper tool'],
       ['R', 'Crop & Straighten overlay tool'],
       ['Q', 'Spot Removal tool (Heal / Clone)'],

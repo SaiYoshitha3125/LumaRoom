@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Download,
   FileImage,
+  Frame,
   Plus,
+  Share2,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -15,12 +18,16 @@ import {
   formatExportFilename,
 } from '@/lib/exportHelpers';
 import {
+  canNativeShareFiles,
   runBatchExport,
+  shareExportedFile,
+  triggerBrowserDownload,
   type BatchExportProgress,
+  type ExportedFileItem,
 } from '@/lib/exportService';
 import { formatFileSize } from '@/lib/format';
 import { useCatalogStore } from '@/store/useCatalogStore';
-import type { ExportPreset } from '@/types/models';
+import type { ExportFrameSettings, ExportPreset } from '@/types/models';
 
 const TEMPLATE_TOKENS = [
   '{original}',
@@ -51,10 +58,25 @@ export const ExportModule: React.FC = () => {
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<BatchExportProgress | null>(null);
   const [lastSummary, setLastSummary] = useState<string | null>(null);
+  const [exportErrors, setExportErrors] = useState<string[]>([]);
+  const [exportedFiles, setExportedFiles] = useState<ExportedFileItem[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const exportedFilesRef = useRef<ExportedFileItem[]>([]);
 
   useEffect(() => {
     void db.exportPresets.toArray().then(setCustomPresets);
+  }, []);
+
+  useEffect(() => {
+    exportedFilesRef.current = exportedFiles;
+  }, [exportedFiles]);
+
+  useEffect(() => {
+    return () => {
+      for (const f of exportedFilesRef.current) {
+        URL.revokeObjectURL(f.url);
+      }
+    };
   }, []);
 
   const targetPhotos = useMemo(() => {
@@ -106,8 +128,15 @@ export const ExportModule: React.FC = () => {
     setCustomPresets((prev) => prev.filter((p) => p.id !== id));
   };
 
-  const handleStartExport = async () => {
+  const handleStartExport = async (mode: 'download' | 'share' = 'download') => {
     if (targetPhotos.length === 0 || exporting) return;
+    // Revoke previous preview URLs before starting a new batch
+    for (const prev of exportedFilesRef.current) {
+      URL.revokeObjectURL(prev.url);
+    }
+    setExportedFiles([]);
+    setExportErrors([]);
+
     const controller = new AbortController();
     abortRef.current = controller;
     setExporting(true);
@@ -123,11 +152,21 @@ export const ExportModule: React.FC = () => {
       targetPhotos,
       config,
       (p) => setProgress(p),
-      controller.signal
+      controller.signal,
+      mode === 'download'
     );
 
     setExporting(false);
     abortRef.current = null;
+    setExportedFiles(result.files);
+    setExportErrors(result.errors);
+
+    if (mode === 'share' && result.files.length === 1) {
+      const shared = await shareExportedFile(result.files[0]);
+      if (!shared) {
+        triggerBrowserDownload(result.files[0].blob, result.files[0].filename);
+      }
+    }
 
     const msg = controller.signal.aborted
       ? `Export cancelled after ${result.exported} file(s).`
@@ -145,6 +184,17 @@ export const ExportModule: React.FC = () => {
     opacity: 60,
     size: 3,
   };
+
+  const frame: ExportFrameSettings = config.frame ?? {
+    enabled: false,
+    style: 'polaroid',
+    aspect: 'original',
+    showExif: true,
+    backgroundColor: '#ffffff',
+    caption: '',
+  };
+
+  const supportsNativeShare = canNativeShareFiles();
 
   if (photos.length === 0) {
     return (
@@ -174,26 +224,26 @@ export const ExportModule: React.FC = () => {
 
   return (
     <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden bg-lr-canvas">
-      {/* Left Sidebar: Export Presets */}
+      {/* Left Sidebar (Desktop) / Horizontal Preset Strip (Mobile) */}
       <aside
-        className="w-full md:w-64 bg-lr-panel border-b md:border-b-0 md:border-r border-lr-border p-3 flex flex-col shrink-0 overflow-y-auto select-none"
+        className="w-full md:w-64 bg-lr-panel border-b md:border-b-0 md:border-r border-lr-border p-2.5 md:p-3 flex flex-col shrink-0 overflow-y-auto select-none"
         aria-label="Export presets"
       >
         <h2 className="text-[11px] font-semibold uppercase tracking-wider text-lr-muted mb-2">
           Export Presets
         </h2>
 
-        <div className="space-y-1 mb-4">
+        <div className="flex md:flex-col gap-1.5 md:gap-1 overflow-x-auto md:overflow-visible pb-1 md:pb-0 md:mb-4">
           {allPresets.map((preset) => {
             const isBuiltIn = preset.id.startsWith('export-');
             const active = config.id === preset.id;
             return (
               <div
                 key={preset.id}
-                className={`group flex items-center justify-between rounded px-2 py-1.5 text-xs transition-colors ${
+                className={`group flex items-center justify-between rounded px-2.5 md:px-2 py-1.5 text-xs shrink-0 md:shrink transition-colors ${
                   active
                     ? 'bg-lr-elevated text-white border border-lr-accent/70'
-                    : 'text-lr-text hover:bg-lr-surface'
+                    : 'bg-lr-surface/60 md:bg-transparent text-lr-text hover:bg-lr-surface border border-lr-border md:border-transparent'
                 }`}
               >
                 <button
@@ -225,7 +275,7 @@ export const ExportModule: React.FC = () => {
           })}
         </div>
 
-        <form onSubmit={handleSavePreset} className="mt-auto pt-3 border-t border-lr-border flex gap-1">
+        <form onSubmit={handleSavePreset} className="hidden md:flex mt-auto pt-3 border-t border-lr-border gap-1">
           <input
             type="text"
             value={newPresetName}
@@ -686,13 +736,246 @@ export const ExportModule: React.FC = () => {
                 </div>
               )}
             </section>
+
+            {/* 5. EXIF Polaroid / Gallery Frame Export */}
+            <section className="rounded bg-lr-panel border border-lr-border p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Frame className="w-4 h-4 text-lr-accent" />
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-white">
+                    5. EXIF Polaroid &amp; Gallery Frame
+                  </h2>
+                </div>
+                <label className="flex items-center gap-2 text-xs text-lr-text cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={frame.enabled}
+                    onChange={(e) =>
+                      setConfig((c) => ({
+                        ...c,
+                        frame: { ...frame, enabled: e.target.checked },
+                      }))
+                    }
+                    className="accent-lr-accent"
+                  />
+                  <span>Enable Frame</span>
+                </label>
+              </div>
+
+              {frame.enabled && (
+                <div className="p-3 rounded bg-lr-canvas/70 border border-lr-border space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="frame-style"
+                        className="block text-[11px] text-lr-muted mb-1"
+                      >
+                        Border Style
+                      </label>
+                      <select
+                        id="frame-style"
+                        value={frame.style}
+                        onChange={(e) =>
+                          setConfig((c) => ({
+                            ...c,
+                            frame: {
+                              ...frame,
+                              style: e.target.value as ExportFrameSettings['style'],
+                            },
+                          }))
+                        }
+                        className="w-full bg-lr-panel border border-lr-border rounded px-2 py-1.5 text-xs text-lr-text"
+                      >
+                        <option value="polaroid">Polaroid (Classic Wide Bottom)</option>
+                        <option value="gallery">Leica / Gallery White Border</option>
+                        <option value="film-strip">35mm Cinema Film Strip</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="frame-aspect"
+                        className="block text-[11px] text-lr-muted mb-1"
+                      >
+                        Social Aspect Ratio
+                      </label>
+                      <select
+                        id="frame-aspect"
+                        value={frame.aspect}
+                        onChange={(e) =>
+                          setConfig((c) => ({
+                            ...c,
+                            frame: {
+                              ...frame,
+                              aspect: e.target.value as ExportFrameSettings['aspect'],
+                            },
+                          }))
+                        }
+                        className="w-full bg-lr-panel border border-lr-border rounded px-2 py-1.5 text-xs text-lr-text"
+                      >
+                        <option value="original">Original Photo Ratio</option>
+                        <option value="4:5">Instagram Portrait (4:5)</option>
+                        <option value="1:1">Square Post (1:1)</option>
+                        <option value="9:16">Mobile Story / Reel (9:16)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <label className="flex items-center gap-2 text-xs text-lr-text cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={frame.showExif}
+                        onChange={(e) =>
+                          setConfig((c) => ({
+                            ...c,
+                            frame: { ...frame, showExif: e.target.checked },
+                          }))
+                        }
+                        className="accent-lr-accent"
+                      />
+                      <span>Stamp Camera, Lens, Focal Length, Aperture &amp; ISO</span>
+                    </label>
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-lr-muted">Paper:</span>
+                      {[
+                        { hex: '#ffffff', label: 'Pure White' },
+                        { hex: '#f4efe6', label: 'Warm Paper' },
+                        { hex: '#141518', label: 'Matte Black' },
+                      ].map((sw) => (
+                        <button
+                          key={sw.hex}
+                          type="button"
+                          onClick={() =>
+                            setConfig((c) => ({
+                              ...c,
+                              frame: { ...frame, backgroundColor: sw.hex },
+                            }))
+                          }
+                          className={`w-5 h-5 rounded-full border ${
+                            frame.backgroundColor === sw.hex
+                              ? 'border-lr-accent ring-1 ring-lr-accent'
+                              : 'border-lr-border'
+                          }`}
+                          style={{ backgroundColor: sw.hex }}
+                          title={sw.label}
+                          aria-label={`Set frame background to ${sw.label}`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="frame-caption"
+                      className="block text-[11px] text-lr-muted mb-1"
+                    >
+                      Custom Title / Signature (optional — defaults to camera model)
+                    </label>
+                    <input
+                      id="frame-caption"
+                      type="text"
+                      value={frame.caption ?? ''}
+                      onChange={(e) =>
+                        setConfig((c) => ({
+                          ...c,
+                          frame: { ...frame, caption: e.target.value },
+                        }))
+                      }
+                      placeholder="e.g. Tokyo Dusk · Leica Q3"
+                      className="w-full bg-lr-panel border border-lr-border rounded px-2 py-1.5 text-xs text-lr-text placeholder:text-lr-muted"
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Export Error Diagnostics */}
+            {exportErrors.length > 0 && (
+              <section className="rounded bg-rose-950/50 border border-rose-700/60 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-rose-200">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Export diagnostics ({exportErrors.length})</span>
+                </div>
+                <ul className="text-[11px] text-rose-200/90 list-disc pl-5 space-y-0.5">
+                  {exportErrors.map((err, idx) => (
+                    <li key={idx}>{err}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {/* Exported Files Preview & Save/Share Tray (essential on Mobile / Android WebView) */}
+            {exportedFiles.length > 0 && (
+              <section className="rounded bg-lr-panel border border-emerald-700/50 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                    Exported Files Ready ({exportedFiles.length})
+                  </h2>
+                  <span className="text-[11px] text-lr-muted">
+                    Tap Save or Share if automatic download was blocked
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {exportedFiles.map((file) => (
+                    <div
+                      key={file.url}
+                      className="flex items-center gap-3 p-2 rounded bg-lr-canvas border border-lr-border"
+                    >
+                      {file.mimeType !== 'image/tiff' ? (
+                        <img
+                          src={file.url}
+                          alt={file.filename}
+                          className="w-14 h-14 object-cover rounded border border-lr-border shrink-0"
+                        />
+                      ) : (
+                        <div className="w-14 h-14 rounded bg-lr-surface border border-lr-border flex items-center justify-center text-[10px] font-mono text-lr-muted shrink-0">
+                          16-BIT
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs text-white font-medium truncate">
+                          {file.filename}
+                        </div>
+                        <div className="text-[11px] text-lr-muted font-mono">
+                          {file.width} × {file.height} · {formatFileSize(file.blob.size)}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              triggerBrowserDownload(file.blob, file.filename)
+                            }
+                            className="flex items-center gap-1 px-2 py-1 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border text-[11px] text-white"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Save</span>
+                          </button>
+                          {supportsNativeShare && (
+                            <button
+                              type="button"
+                              onClick={() => void shareExportedFile(file)}
+                              className="flex items-center gap-1 px-2 py-1 rounded bg-lr-accent hover:bg-lr-accentHover text-[11px] text-white"
+                            >
+                              <Share2 className="w-3 h-3" />
+                              <span>Share / Gallery</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         </div>
 
         {/* Sticky Export Action & Batch Progress Bar */}
-        <footer className="bg-lr-panel border-t border-lr-border px-4 py-3 shrink-0">
-          <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-3">
-            <div className="flex-1 min-w-[200px]">
+        <footer className="bg-lr-panel border-t border-lr-border px-3 md:px-4 py-2.5 md:py-3 shrink-0">
+          <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex-1 min-w-[180px]">
               {exporting && progress ? (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
@@ -719,8 +1002,7 @@ export const ExportModule: React.FC = () => {
               ) : (
                 <span className="text-xs text-lr-muted">
                   Ready to render {targetPhotos.length} photo
-                  {targetPhotos.length === 1 ? '' : 's'} locally via WebGL2 +
-                  Export Worker
+                  {targetPhotos.length === 1 ? '' : 's'} locally via WebGL2
                 </span>
               )}
             </div>
@@ -730,17 +1012,28 @@ export const ExportModule: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => abortRef.current?.abort()}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded bg-rose-950/70 hover:bg-rose-900 border border-rose-700 text-xs text-rose-100"
+                  className="flex items-center gap-1 px-3 py-2 md:py-1.5 rounded bg-rose-950/70 hover:bg-rose-900 border border-rose-700 text-xs text-rose-100"
                 >
                   <XCircle className="w-3.5 h-3.5" />
                   <span>Cancel</span>
                 </button>
               )}
+              {supportsNativeShare && targetPhotos.length === 1 && (
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => void handleStartExport('share')}
+                  className="flex items-center gap-1.5 px-3 py-2 md:py-1.5 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border disabled:opacity-40 text-white text-xs font-medium"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Share</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={exporting || targetPhotos.length === 0}
-                onClick={() => void handleStartExport()}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-lr-accent hover:bg-lr-accentHover disabled:opacity-40 text-white text-xs font-medium transition-colors"
+                onClick={() => void handleStartExport('download')}
+                className="flex items-center gap-1.5 px-4 py-2 md:py-1.5 rounded bg-lr-accent hover:bg-lr-accentHover disabled:opacity-40 text-white text-xs font-medium transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>

@@ -167,7 +167,11 @@ interface CatalogState {
     settings: EditSettings
   ) => Promise<void>;
   deleteCustomPreset: (presetId: string) => Promise<void>;
-  applyPresetToPhoto: (photoId: string, preset: Preset) => Promise<void>;
+  applyPresetToPhoto: (
+    photoId: string,
+    preset: Preset,
+    intensityPercent?: number
+  ) => Promise<void>;
   importSidecarToPhoto: (
     photoId: string,
     imported: Partial<EditSettings>,
@@ -1049,13 +1053,14 @@ export const useCatalogStore = create<CatalogState>()(
       });
     },
 
-    applyPresetToPhoto: async (photoId, preset) => {
+    applyPresetToPhoto: async (photoId, preset, intensityPercent = 100) => {
       const photo = get().photos.find((p) => p.id === photoId);
       if (!photo) return;
 
       const nextSettings = applyPresetToSettings(
         photo.editSettings,
-        preset.settings
+        preset.settings,
+        intensityPercent
       );
       const edited = hasNonDefaultEdits(nextSettings);
       const now = Date.now();
@@ -1073,7 +1078,8 @@ export const useCatalogStore = create<CatalogState>()(
         hasEdits: edited,
         updatedAt: now,
       });
-      await get().recordHistoryStep(photoId, `Preset: ${preset.name}`);
+      const suffix = intensityPercent !== 100 ? ` (${Math.round(intensityPercent)}%)` : '';
+      await get().recordHistoryStep(photoId, `Preset: ${preset.name}${suffix}`);
     },
 
     importSidecarToPhoto: async (photoId, imported, label = 'Import Sidecar') => {

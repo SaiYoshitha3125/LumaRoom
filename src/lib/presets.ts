@@ -468,13 +468,35 @@ export const BUILT_IN_PRESETS: Preset[] = [
   }),
 ];
 
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function scaleHslChannel(
+  ch: EditSettings['hsl']['hue'],
+  factor: number
+): EditSettings['hsl']['hue'] {
+  return {
+    red: clamp(Math.round(ch.red * factor), -100, 100),
+    orange: clamp(Math.round(ch.orange * factor), -100, 100),
+    yellow: clamp(Math.round(ch.yellow * factor), -100, 100),
+    green: clamp(Math.round(ch.green * factor), -100, 100),
+    aqua: clamp(Math.round(ch.aqua * factor), -100, 100),
+    blue: clamp(Math.round(ch.blue * factor), -100, 100),
+    purple: clamp(Math.round(ch.purple * factor), -100, 100),
+    magenta: clamp(Math.round(ch.magenta * factor), -100, 100),
+  };
+}
+
 /**
  * Applies a Preset on top of a photo's existing EditSettings without wiping
  * framing (crop / transform / spots / masks) unless the preset explicitly sets them.
+ * Supports Lightroom-style Preset Intensity [0..200%] (default 100%).
  */
 export function applyPresetToSettings(
   current: EditSettings,
-  presetSettings: Partial<EditSettings>
+  presetSettings: Partial<EditSettings>,
+  intensityPercent = 100
 ): EditSettings {
   const base = createDefaultEditSettings();
   // Preserve current photo's geometry & local tools by default
@@ -484,7 +506,7 @@ export function applyPresetToSettings(
   base.masks = JSON.parse(JSON.stringify(current.masks));
 
   const patch: Partial<EditSettings> = JSON.parse(JSON.stringify(presetSettings));
-  return {
+  const merged: EditSettings = {
     ...base,
     ...patch,
     parametricCurve: {
@@ -517,6 +539,74 @@ export function applyPresetToSettings(
       ...(patch.calibration ?? {}),
     },
   };
+
+  if (Math.abs(intensityPercent - 100) < 0.01) {
+    return merged;
+  }
+
+  const f = clamp(intensityPercent, 0, 200) / 100;
+  merged.temperature = clamp(Math.round(merged.temperature * f), -100, 100);
+  merged.tint = clamp(Math.round(merged.tint * f), -100, 100);
+  merged.exposure = clamp(Number((merged.exposure * f).toFixed(2)), -5, 5);
+  merged.contrast = clamp(Math.round(merged.contrast * f), -100, 100);
+  merged.highlights = clamp(Math.round(merged.highlights * f), -100, 100);
+  merged.shadows = clamp(Math.round(merged.shadows * f), -100, 100);
+  merged.whites = clamp(Math.round(merged.whites * f), -100, 100);
+  merged.blacks = clamp(Math.round(merged.blacks * f), -100, 100);
+  merged.texture = clamp(Math.round(merged.texture * f), -100, 100);
+  merged.clarity = clamp(Math.round(merged.clarity * f), -100, 100);
+  merged.dehaze = clamp(Math.round(merged.dehaze * f), -100, 100);
+  merged.vibrance = clamp(Math.round(merged.vibrance * f), -100, 100);
+  merged.saturation = clamp(Math.round(merged.saturation * f), -100, 100);
+
+  merged.parametricCurve = {
+    highlights: clamp(Math.round(merged.parametricCurve.highlights * f), -100, 100),
+    lights: clamp(Math.round(merged.parametricCurve.lights * f), -100, 100),
+    darks: clamp(Math.round(merged.parametricCurve.darks * f), -100, 100),
+    shadows: clamp(Math.round(merged.parametricCurve.shadows * f), -100, 100),
+  };
+
+  // Scale point curves toward identity y = x
+  const scaleCurve = (pts: Array<{ x: number; y: number }>) =>
+    pts.map((pt) => ({
+      x: pt.x,
+      y: clamp(pt.x + (pt.y - pt.x) * f, 0, 1),
+    }));
+  merged.pointCurves = {
+    rgb: scaleCurve(merged.pointCurves.rgb),
+    red: scaleCurve(merged.pointCurves.red),
+    green: scaleCurve(merged.pointCurves.green),
+    blue: scaleCurve(merged.pointCurves.blue),
+  };
+
+  merged.hsl = {
+    hue: scaleHslChannel(merged.hsl.hue, f),
+    saturation: scaleHslChannel(merged.hsl.saturation, f),
+    luminance: scaleHslChannel(merged.hsl.luminance, f),
+  };
+
+  const scaleWheel = (w: EditSettings['colorGrading']['shadows']) => ({
+    hue: w.hue,
+    saturation: clamp(Math.round(w.saturation * f), 0, 100),
+    luminance: clamp(Math.round(w.luminance * f), -100, 100),
+  });
+  merged.colorGrading = {
+    ...merged.colorGrading,
+    shadows: scaleWheel(merged.colorGrading.shadows),
+    midtones: scaleWheel(merged.colorGrading.midtones),
+    highlights: scaleWheel(merged.colorGrading.highlights),
+    global: scaleWheel(merged.colorGrading.global),
+  };
+
+  merged.effects = {
+    ...merged.effects,
+    vignetteAmount: clamp(Math.round(merged.effects.vignetteAmount * f), -100, 100),
+    grainAmount: clamp(Math.round(merged.effects.grainAmount * f), 0, 100),
+    halationAmount: clamp(Math.round((merged.effects.halationAmount ?? 0) * f), 0, 100),
+    bloomAmount: clamp(Math.round((merged.effects.bloomAmount ?? 0) * f), 0, 100),
+  };
+
+  return merged;
 }
 
 /**

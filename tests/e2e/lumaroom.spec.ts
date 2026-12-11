@@ -97,12 +97,34 @@ test.describe('LumaRoom end-to-end', () => {
     await expect(page.getByLabel('Mask overlay mode')).toBeVisible();
     await page.getByRole('button', { name: 'Done' }).click();
 
-    // With a photo in the catalog the Export module shows its presets sidebar
+    // With a photo in the catalog the Export module shows its presets sidebar & actually exports via GPU FBO
     await page
       .getByRole('navigation', { name: 'Workspace modules' })
       .getByRole('button', { name: /export/i })
       .click();
     await expect(page.getByLabel('Export presets')).toBeVisible();
+    await page.getByLabel('Enable Frame').check();
+    await page.getByRole('button', { name: /Export 1 Photo/i }).click();
+    await expect(page.getByText('Exported Files Ready (1)')).toBeVisible();
+  });
+
+  test('renders mobile-first bottom nav and Develop tool dock on phone viewports', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toBeVisible();
+
+    const png = await makeGradientPng(page);
+    await page
+      .locator('input[type="file"]:not([webkitdirectory])')
+      .setInputFiles({ name: 'mobile.png', mimeType: 'image/png', buffer: png });
+
+    await page
+      .getByRole('navigation', { name: 'Mobile navigation' })
+      .getByRole('button', { name: 'Develop' })
+      .click();
+
+    await expect(page.getByRole('toolbar', { name: 'Mobile Develop tools' })).toBeVisible();
+    await page.getByRole('toolbar', { name: 'Mobile Develop tools' }).getByRole('button', { name: 'LUT/Match' }).click();
+    await expect(page.getByText('Kodak 2383 Print')).toBeVisible();
   });
 
   test('opens the keyboard shortcuts overlay with "?" and closes it with Escape', async ({ page }) => {

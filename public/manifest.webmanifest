@@ -1,0 +1,18 @@
+{
+  "name": "LumaRoom Photo Studio",
+  "short_name": "LumaRoom",
+  "description": "Local-first, GPU-accelerated non-destructive photo editor & catalog",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#141518",
+  "theme_color": "#141518",
+  "icons": [
+    {
+      "src": "/lumaroom-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
