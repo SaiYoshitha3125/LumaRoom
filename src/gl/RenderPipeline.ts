@@ -470,15 +470,23 @@ export class RenderPipeline {
   }
 
   async loadImage(
-    bitmap: ImageBitmap
+    bitmap: ImageBitmap,
+    options?: {
+      skipProxy?: boolean;
+      maxEdge?: number;
+      skipAnalysis?: boolean;
+    }
   ): Promise<{ width: number; height: number }> {
     const gl = this.gl;
     this.releaseSourceTextures();
 
     const maxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    const effectiveMaxEdge = options?.maxEdge
+      ? Math.min(maxTexSize, Math.max(64, Math.round(options.maxEdge)))
+      : maxTexSize;
     const clampedScale = Math.min(
       1,
-      maxTexSize / Math.max(bitmap.width, bitmap.height)
+      effectiveMaxEdge / Math.max(bitmap.width, bitmap.height)
     );
     const fullW = Math.max(1, Math.round(bitmap.width * clampedScale));
     const fullH = Math.max(1, Math.round(bitmap.height * clampedScale));
@@ -496,16 +504,24 @@ export class RenderPipeline {
     }
     this.fullWidth = fullW;
     this.fullHeight = fullH;
-    this.analysisImage = createAnalysisImage(bitmap);
-    this.sourceLabStats = this.analysisImage
-      ? extractLabStatsFromRgba(
-          this.analysisImage.rgba,
-          this.analysisImage.width * this.analysisImage.height
-        )
-      : null;
 
-    const proxyScale = Math.min(1, PROXY_MAX_EDGE / Math.max(fullW, fullH));
-    if (proxyScale < 1) {
+    if (!options?.skipAnalysis) {
+      this.analysisImage = createAnalysisImage(bitmap);
+      this.sourceLabStats = this.analysisImage
+        ? extractLabStatsFromRgba(
+            this.analysisImage.rgba,
+            this.analysisImage.width * this.analysisImage.height
+          )
+        : null;
+    } else {
+      this.analysisImage = null;
+      this.sourceLabStats = null;
+    }
+
+    const proxyScale = options?.skipProxy
+      ? 1
+      : Math.min(1, PROXY_MAX_EDGE / Math.max(fullW, fullH));
+    if (!options?.skipProxy && proxyScale < 1) {
       const proxyW = Math.max(1, Math.round(fullW * proxyScale));
       const proxyH = Math.max(1, Math.round(fullH * proxyScale));
       const proxyBitmap = await createImageBitmap(bitmap, {
@@ -586,22 +602,11 @@ export class RenderPipeline {
     gl.bindVertexArray(this.vao);
     gl.viewport(0, 0, baseW, baseH);
 
+    // Core always-used FBOs (optional stage FBOs are allocated lazily on demand!)
     const linearTarget = this.fboPool.get('linear');
-    const spotsTarget = this.fboPool.get('spots');
     const basicToneTarget = this.fboPool.get('basicTone');
-    const blurTempTarget = this.fboPool.get('blurTemp');
-    const blurFinalTarget = this.fboPool.get('blurFinal');
-    const presenceTarget = this.fboPool.get('presence');
     const colorTarget = this.fboPool.get('color');
     const toneCurveTarget = this.fboPool.get('toneCurve');
-    const localA = this.fboPool.get('localA');
-    const localB = this.fboPool.get('localB');
-    const maskAccumA = this.fboPool.get('maskAccumA');
-    const maskAccumB = this.fboPool.get('maskAccumB');
-    const maskOverlayTarget = this.fboPool.get('maskOverlay');
-    const detailTarget = this.fboPool.get('detail');
-    const geometryTarget = this.fboPool.get('geometry');
-    const effectsTarget = this.fboPool.get('effects');
 
     // Stage 1: Linearize + Camera Profile Calibration
     if (dirtyFromStage <= STAGE_LINEARIZE) {
@@ -643,7 +648,7 @@ export class RenderPipeline {
         srcData[i * 4 + 3] = sp.opacity;
       }
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, spotsTarget.fbo);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboPool.get('spots').fbo);
       gl.useProgram(this.spotProg.program);
       this.bindTextureUnit(
         linearTarget.texture,
@@ -657,7 +662,9 @@ export class RenderPipeline {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    const postSpotsTex = hasSpots ? spotsTarget.texture : linearTarget.texture;
+    const postSpotsTex = hasSpots
+      ? this.fboPool.get('spots').texture
+      : linearTarget.texture;
 
     // Stages 2–4: White Balance, Exposure, Tone Mapping
     if (dirtyFromStage <= STAGE_BASIC_TONE) {
@@ -691,6 +698,10 @@ export class RenderPipeline {
       Math.abs(settings.dehaze) > 0.01;
 
     if (dirtyFromStage <= STAGE_PRESENCE && hasPresence) {
+      const blurTempTarget = this.fboPool.get('blurTemp');
+      const blurFinalTarget = this.fboPool.get('blurFinal');
+      const presenceTarget = this.fboPool.get('presence');
+
       gl.bindFramebuffer(gl.FRAMEBUFFER, blurTempTarget.fbo);
       gl.useProgram(this.presenceBlurProg.program);
       this.bindTextureUnit(
@@ -731,7 +742,7 @@ export class RenderPipeline {
     }
 
     const postPresenceTex = hasPresence
-      ? presenceTarget.texture
+      ? this.fboPool.get('presence').texture
       : basicToneTarget.texture;
 
     // Stage 6: HSL, Vibrance, Saturation, Color Grading
@@ -907,6 +918,10 @@ export class RenderPipeline {
       this.hasActiveMaskOverlayTex = false;
 
       if (activeMasks.length > 0) {
+        const localA = this.fboPool.get('localA');
+        const localB = this.fboPool.get('localB');
+        const maskAccumA = this.fboPool.get('maskAccumA');
+        const maskAccumB = this.fboPool.get('maskAccumB');
         let readImgTex = toneCurveTarget.texture;
         let writeTarget = localA;
 
@@ -1112,6 +1127,7 @@ export class RenderPipeline {
 
           // Cache mask overlay texture if this is the user's selected mask
           if (showMaskOverlay && mask.id === activeMaskId) {
+            const maskOverlayTarget = this.fboPool.get('maskOverlay');
             gl.bindFramebuffer(gl.FRAMEBUFFER, maskOverlayTarget.fbo);
             gl.useProgram(this.maskCompProg.program);
             // Pass through maskRead into maskOverlayTarget, applying mask-level invert
@@ -1227,7 +1243,9 @@ export class RenderPipeline {
     } else if (activeMasks.length > 0) {
       // Reuse the final ping-pong output from previous render
       postLocalTex =
-        activeMasks.length % 2 === 1 ? localA.texture : localB.texture;
+        activeMasks.length % 2 === 1
+          ? this.fboPool.get('localA').texture
+          : this.fboPool.get('localB').texture;
     }
 
     // Stage 9: Detail (Sharpening + Bilateral Noise Reduction)
@@ -1236,7 +1254,7 @@ export class RenderPipeline {
       d.sharpenAmount > 0.01 || d.noiseLuminance > 0.01 || d.noiseColor > 0.01;
 
     if (dirtyFromStage <= STAGE_DETAIL && hasDetail) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, detailTarget.fbo);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboPool.get('detail').fbo);
       gl.useProgram(this.detailProg.program);
       this.bindTextureUnit(
         postLocalTex,
@@ -1253,7 +1271,9 @@ export class RenderPipeline {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    const postDetailTex = hasDetail ? detailTarget.texture : postLocalTex;
+    const postDetailTex = hasDetail
+      ? this.fboPool.get('detail').texture
+      : postLocalTex;
 
     // Stage 10: Geometry (Crop, Rotate, Perspective Transform)
     const tr = settings.transform;
@@ -1267,7 +1287,7 @@ export class RenderPipeline {
       Math.abs(tr.scale - 100) > 0.01;
 
     if (dirtyFromStage <= STAGE_GEOMETRY && hasGeometry) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, geometryTarget.fbo);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboPool.get('geometry').fbo);
       gl.useProgram(this.geometryProg.program);
       this.bindTextureUnit(
         postDetailTex,
@@ -1298,7 +1318,7 @@ export class RenderPipeline {
     }
 
     const postGeometryTex = hasGeometry
-      ? geometryTarget.texture
+      ? this.fboPool.get('geometry').texture
       : postDetailTex;
 
     // Stage 11: Effects (Post-Crop Vignette, Film Grain, Cinema Halation & Pro-Mist Bloom)
@@ -1312,7 +1332,7 @@ export class RenderPipeline {
       bloom > 0.01;
 
     if (dirtyFromStage <= STAGE_EFFECTS && hasEffects) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, effectsTarget.fbo);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fboPool.get('effects').fbo);
       gl.useProgram(this.effectsProg.program);
       this.bindTextureUnit(
         postGeometryTex,
@@ -1347,8 +1367,13 @@ export class RenderPipeline {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    const finalAfterTex = hasEffects ? effectsTarget.texture : postGeometryTex;
+    const finalAfterTex = hasEffects
+      ? this.fboPool.get('effects').texture
+      : postGeometryTex;
     this.finalPostEffectsTex = finalAfterTex;
+
+    const overlayTex =
+      this.fboPool.getIfAllocated('maskOverlay')?.texture ?? linearTarget.texture;
 
     // Stage 12: Output Colour Space, Mask Rubylith Overlay, Before/After & Clipping
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1361,7 +1386,7 @@ export class RenderPipeline {
       this.outputProg.uniforms.u_beforeTex
     );
     this.bindTextureUnit(
-      maskOverlayTarget.texture,
+      overlayTex,
       2,
       this.outputProg.uniforms.u_maskOverlayTex
     );
@@ -1430,7 +1455,8 @@ export class RenderPipeline {
 
     const gl = this.gl;
     const linearTarget = this.fboPool.get('linear');
-    const maskOverlayTarget = this.fboPool.get('maskOverlay');
+    const overlayTex =
+      this.fboPool.getIfAllocated('maskOverlay')?.texture ?? linearTarget.texture;
     const histTarget = this.fboPool.getHistogramTarget();
 
     gl.bindVertexArray(this.vao);
@@ -1449,7 +1475,7 @@ export class RenderPipeline {
       this.outputProg.uniforms.u_beforeTex
     );
     this.bindTextureUnit(
-      maskOverlayTarget.texture,
+      overlayTex,
       2,
       this.outputProg.uniforms.u_maskOverlayTex
     );
@@ -1511,7 +1537,8 @@ export class RenderPipeline {
     const width = stats.renderWidth;
     const height = stats.renderHeight;
     const linearTarget = this.fboPool.get('linear');
-    const maskOverlayTarget = this.fboPool.get('maskOverlay');
+    const overlayTex =
+      this.fboPool.getIfAllocated('maskOverlay')?.texture ?? linearTarget.texture;
 
     if (highBitDepth && this.fboPool.isFloatPipeline) {
       const fbo = gl.createFramebuffer();
@@ -1554,7 +1581,7 @@ export class RenderPipeline {
           this.outputProg.uniforms.u_beforeTex
         );
         this.bindTextureUnit(
-          maskOverlayTarget.texture,
+          overlayTex,
           2,
           this.outputProg.uniforms.u_maskOverlayTex
         );
@@ -1643,7 +1670,7 @@ export class RenderPipeline {
             this.outputProg.uniforms.u_beforeTex
           );
           this.bindTextureUnit(
-            maskOverlayTarget.texture,
+            overlayTex,
             2,
             this.outputProg.uniforms.u_maskOverlayTex
           );

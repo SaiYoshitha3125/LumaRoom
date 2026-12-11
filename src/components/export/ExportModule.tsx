@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  ExternalLink,
   FileImage,
   Frame,
   Plus,
@@ -62,6 +63,7 @@ export const ExportModule: React.FC = () => {
   const [exportedFiles, setExportedFiles] = useState<ExportedFileItem[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const exportedFilesRef = useRef<ExportedFileItem[]>([]);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void db.exportPresets.toArray().then(setCustomPresets);
@@ -148,33 +150,43 @@ export const ExportModule: React.FC = () => {
       exportedBytes: 0,
     });
 
-    const result = await runBatchExport(
-      targetPhotos,
-      config,
-      (p) => setProgress(p),
-      controller.signal,
-      mode === 'download'
-    );
+    try {
+      const result = await runBatchExport(
+        targetPhotos,
+        config,
+        (p) => setProgress(p),
+        controller.signal,
+        mode === 'download'
+      );
 
-    setExporting(false);
-    abortRef.current = null;
-    setExportedFiles(result.files);
-    setExportErrors(result.errors);
+      setExportedFiles(result.files);
+      setExportErrors(result.errors);
 
-    if (mode === 'share' && result.files.length === 1) {
-      const shared = await shareExportedFile(result.files[0]);
-      if (!shared) {
-        triggerBrowserDownload(result.files[0].blob, result.files[0].filename);
+      if (mode === 'share' && result.files.length === 1) {
+        const shared = await shareExportedFile(result.files[0]);
+        if (!shared) {
+          triggerBrowserDownload(result.files[0].blob, result.files[0].filename);
+        }
       }
-    }
 
-    const msg = controller.signal.aborted
-      ? `Export cancelled after ${result.exported} file(s).`
-      : result.failed > 0
-        ? `Exported ${result.exported} photo(s); ${result.failed} failed.`
-        : `Successfully exported ${result.exported} photo${result.exported === 1 ? '' : 's'}.`;
-    setLastSummary(msg);
-    pushNotice(result.failed > 0 ? 'warning' : 'info', msg);
+      const msg = controller.signal.aborted
+        ? `Export cancelled after ${result.exported} file(s).`
+        : result.failed > 0
+          ? `Exported ${result.exported} photo(s); ${result.failed} failed.`
+          : `Successfully exported ${result.exported} photo${result.exported === 1 ? '' : 's'}.`;
+      setLastSummary(msg);
+      pushNotice(result.failed > 0 ? 'warning' : 'info', msg);
+      scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Unexpected export failure';
+      setExportErrors([reason]);
+      setLastSummary(`Export failed: ${reason}`);
+      pushNotice('error', `Export failed: ${reason}`);
+      scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    } finally {
+      setExporting(false);
+      abortRef.current = null;
+    }
   };
 
   const wm = config.watermark ?? {
@@ -297,8 +309,95 @@ export const ExportModule: React.FC = () => {
 
       {/* Main Export Settings Form */}
       <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <div className="flex-1 overflow-y-auto p-4 md:p-6">
+        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 md:p-6">
           <div className="max-w-3xl mx-auto space-y-5">
+            {/* Export Error Diagnostics (Always at top so failures are immediately visible) */}
+            {exportErrors.length > 0 && (
+              <section className="rounded bg-rose-950/50 border border-rose-700/60 p-3 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-rose-200">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Export diagnostics ({exportErrors.length})</span>
+                </div>
+                <ul className="text-[11px] text-rose-200/90 list-disc pl-5 space-y-0.5">
+                  {exportErrors.map((err, idx) => (
+                    <li key={idx}>{err}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {/* Exported Files Preview & Direct Save/Open/Share Tray (Always at top!) */}
+            {exportedFiles.length > 0 && (
+              <section className="rounded bg-lr-panel border border-emerald-500/60 p-4 space-y-3 shadow-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Exported Files Ready ({exportedFiles.length})</span>
+                  </h2>
+                  <span className="text-[11px] text-lr-muted">
+                    Click Save or Open if your browser paused auto-download
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {exportedFiles.map((file) => (
+                    <div
+                      key={file.url}
+                      className="flex items-center gap-3 p-2.5 rounded bg-lr-canvas border border-lr-border"
+                    >
+                      {file.mimeType !== 'image/tiff' ? (
+                        <img
+                          src={file.url}
+                          alt={file.filename}
+                          className="w-16 h-16 object-cover rounded border border-lr-border shrink-0"
+                        />
+                      ) : (
+                        <div className="w-16 h-16 rounded bg-lr-surface border border-lr-border flex items-center justify-center text-[10px] font-mono text-lr-muted shrink-0">
+                          16-BIT
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs text-white font-medium truncate">
+                          {file.filename}
+                        </div>
+                        <div className="text-[11px] text-lr-muted font-mono">
+                          {file.width} × {file.height} · {formatFileSize(file.blob.size)}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                          <a
+                            href={file.url}
+                            download={file.filename}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded bg-lr-accent hover:bg-lr-accentHover text-[11px] text-white font-medium"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Save</span>
+                          </a>
+                          <a
+                            href={file.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-1 px-2 py-1 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border text-[11px] text-lr-text"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Open</span>
+                          </a>
+                          {supportsNativeShare && (
+                            <button
+                              type="button"
+                              onClick={() => void shareExportedFile(file)}
+                              className="flex items-center gap-1 px-2 py-1 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border text-[11px] text-white"
+                            >
+                              <Share2 className="w-3 h-3" />
+                              <span>Share</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {/* Scope & Live Preview Summary */}
             <section className="rounded bg-lr-panel border border-lr-border p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -890,85 +989,6 @@ export const ExportModule: React.FC = () => {
                 </div>
               )}
             </section>
-
-            {/* Export Error Diagnostics */}
-            {exportErrors.length > 0 && (
-              <section className="rounded bg-rose-950/50 border border-rose-700/60 p-3 space-y-1">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-rose-200">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>Export diagnostics ({exportErrors.length})</span>
-                </div>
-                <ul className="text-[11px] text-rose-200/90 list-disc pl-5 space-y-0.5">
-                  {exportErrors.map((err, idx) => (
-                    <li key={idx}>{err}</li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {/* Exported Files Preview & Save/Share Tray (essential on Mobile / Android WebView) */}
-            {exportedFiles.length > 0 && (
-              <section className="rounded bg-lr-panel border border-emerald-700/50 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                    Exported Files Ready ({exportedFiles.length})
-                  </h2>
-                  <span className="text-[11px] text-lr-muted">
-                    Tap Save or Share if automatic download was blocked
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {exportedFiles.map((file) => (
-                    <div
-                      key={file.url}
-                      className="flex items-center gap-3 p-2 rounded bg-lr-canvas border border-lr-border"
-                    >
-                      {file.mimeType !== 'image/tiff' ? (
-                        <img
-                          src={file.url}
-                          alt={file.filename}
-                          className="w-14 h-14 object-cover rounded border border-lr-border shrink-0"
-                        />
-                      ) : (
-                        <div className="w-14 h-14 rounded bg-lr-surface border border-lr-border flex items-center justify-center text-[10px] font-mono text-lr-muted shrink-0">
-                          16-BIT
-                        </div>
-                      )}
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs text-white font-medium truncate">
-                          {file.filename}
-                        </div>
-                        <div className="text-[11px] text-lr-muted font-mono">
-                          {file.width} × {file.height} · {formatFileSize(file.blob.size)}
-                        </div>
-                        <div className="flex items-center gap-1.5 mt-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              triggerBrowserDownload(file.blob, file.filename)
-                            }
-                            className="flex items-center gap-1 px-2 py-1 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border text-[11px] text-white"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>Save</span>
-                          </button>
-                          {supportsNativeShare && (
-                            <button
-                              type="button"
-                              onClick={() => void shareExportedFile(file)}
-                              className="flex items-center gap-1 px-2 py-1 rounded bg-lr-accent hover:bg-lr-accentHover text-[11px] text-white"
-                            >
-                              <Share2 className="w-3 h-3" />
-                              <span>Share / Gallery</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
           </div>
         </div>
 

@@ -97,15 +97,24 @@ test.describe('LumaRoom end-to-end', () => {
     await expect(page.getByLabel('Mask overlay mode')).toBeVisible();
     await page.getByRole('button', { name: 'Done' }).click();
 
-    // With a photo in the catalog the Export module shows its presets sidebar & actually exports via GPU FBO
+    // With a photo in the catalog the Export module shows its presets sidebar & actually exports a real valid JPEG file
     await page
       .getByRole('navigation', { name: 'Workspace modules' })
       .getByRole('button', { name: /export/i })
       .click();
     await expect(page.getByLabel('Export presets')).toBeVisible();
     await page.getByLabel('Enable Frame').check();
+
+    const downloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: /Export 1 Photo/i }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/\.jpg$/i);
+
     await expect(page.getByText('Exported Files Ready (1)')).toBeVisible();
+    const previewImg = page.locator('img[alt$=".jpg"]').first();
+    await expect(previewImg).toBeVisible();
+    const naturalW = await previewImg.evaluate((el: HTMLImageElement) => el.naturalWidth);
+    expect(naturalW).toBeGreaterThan(200);
   });
 
   test('renders mobile-first bottom nav and Develop tool dock on phone viewports', async ({ page }) => {
