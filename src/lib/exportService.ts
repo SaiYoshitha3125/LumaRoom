@@ -127,6 +127,113 @@ export function triggerBrowserDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+interface SaveFilePickerWindow extends Window {
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+    types?: Array<{
+      description?: string;
+      accept: Record<string, string[]>;
+    }>;
+  }) => Promise<{
+    createWritable: () => Promise<{
+      write: (data: Blob) => Promise<void>;
+      close: () => Promise<void>;
+    }>;
+  }>;
+}
+
+/**
+ * Saves an exported file using the native OS "Save As" dialog (File System Access API)
+ * when available in Chromium/Edge, falling back seamlessly to a browser download.
+ * Returns 'saved' | 'cancelled' | 'downloaded'.
+ */
+export async function saveExportedFile(
+  item: ExportedFileItem
+): Promise<'saved' | 'cancelled' | 'downloaded'> {
+  const win = window as SaveFilePickerWindow;
+  if (typeof win.showSaveFilePicker === 'function') {
+    const ext = item.filename.split('.').pop()?.toLowerCase() ?? 'jpg';
+    const mime =
+      item.mimeType ||
+      (ext === 'png'
+        ? 'image/png'
+        : ext === 'webp'
+          ? 'image/webp'
+          : ext === 'tif' || ext === 'tiff'
+            ? 'image/tiff'
+            : 'image/jpeg');
+    try {
+      const handle = await win.showSaveFilePicker({
+        suggestedName: item.filename,
+        types: [
+          {
+            description: `${ext.toUpperCase()} Image`,
+            accept: { [mime]: [`.${ext}`] },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(item.blob);
+      await writable.close();
+      return 'saved';
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // SecurityError / cross-origin / webview restriction -> fall through to <a download>
+    }
+  }
+
+  triggerBrowserDownload(item.blob, item.filename);
+  return 'downloaded';
+}
+
+/**
+ * Copies the exported image to the system clipboard as PNG so users can paste it
+ * directly into WhatsApp, Figma, Docs, or Photos even inside restricted webviews.
+ */
+export async function copyExportedImageToClipboard(
+  item: ExportedFileItem
+): Promise<boolean> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.clipboard?.write ||
+    typeof ClipboardItem === 'undefined'
+  ) {
+    return false;
+  }
+  try {
+    let pngBlob: Blob;
+    if (item.mimeType === 'image/png') {
+      pngBlob = item.blob;
+    } else {
+      const bmp = await createImageBitmap(item.blob);
+      const canvas = document.createElement('canvas');
+      canvas.width = bmp.width;
+      canvas.height = bmp.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        bmp.close();
+        return false;
+      }
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close();
+      pngBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('PNG conversion failed'))),
+          'image/png'
+        );
+      });
+    }
+    await navigator.clipboard.write([
+      new ClipboardItem({ 'image/png': pngBlob }),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function canNativeShareFiles(): boolean {
   return (
     typeof navigator !== 'undefined' &&

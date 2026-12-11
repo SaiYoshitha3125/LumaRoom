@@ -2,13 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardCopy,
   Download,
-  ExternalLink,
+  Eye,
   FileImage,
+  FolderDown,
   Frame,
   Plus,
   Share2,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { EditSlider } from '@/components/shared/EditSlider';
@@ -20,7 +23,9 @@ import {
 } from '@/lib/exportHelpers';
 import {
   canNativeShareFiles,
+  copyExportedImageToClipboard,
   runBatchExport,
+  saveExportedFile,
   shareExportedFile,
   triggerBrowserDownload,
   type BatchExportProgress,
@@ -61,6 +66,8 @@ export const ExportModule: React.FC = () => {
   const [lastSummary, setLastSummary] = useState<string | null>(null);
   const [exportErrors, setExportErrors] = useState<string[]>([]);
   const [exportedFiles, setExportedFiles] = useState<ExportedFileItem[]>([]);
+  const [previewFile, setPreviewFile] = useState<ExportedFileItem | null>(null);
+  const [savedFileMsg, setSavedFileMsg] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const exportedFilesRef = useRef<ExportedFileItem[]>([]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -207,6 +214,28 @@ export const ExportModule: React.FC = () => {
   };
 
   const supportsNativeShare = canNativeShareFiles();
+
+  const handleSaveAs = async (file: ExportedFileItem) => {
+    const outcome = await saveExportedFile(file);
+    if (outcome === 'saved') {
+      const msg = `Saved "${file.filename}" to your chosen folder.`;
+      setSavedFileMsg(msg);
+      pushNotice('info', msg);
+    } else if (outcome === 'downloaded') {
+      const msg = `Triggered download for "${file.filename}". Check your browser's Downloads folder.`;
+      setSavedFileMsg(msg);
+      pushNotice('info', msg);
+    }
+  };
+
+  const handleCopyImage = async (file: ExportedFileItem) => {
+    const ok = await copyExportedImageToClipboard(file);
+    const msg = ok
+      ? `Copied "${file.filename}" to clipboard (Ctrl+V to paste anywhere).`
+      : 'Clipboard image copy is unavailable in this browser. Use Save As or right-click the preview image.';
+    setSavedFileMsg(msg);
+    pushNotice(ok ? 'info' : 'warning', msg);
+  };
 
   if (photos.length === 0) {
     return (
@@ -363,23 +392,35 @@ export const ExportModule: React.FC = () => {
                           {file.width} × {file.height} · {formatFileSize(file.blob.size)}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveAs(file)}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded bg-lr-accent hover:bg-lr-accentHover text-[11px] text-white font-medium"
+                            title="Choose folder & save to disk (Save As dialog)"
+                          >
+                            <FolderDown className="w-3 h-3" />
+                            <span>Save As...</span>
+                          </button>
                           <a
                             href={file.url}
                             download={file.filename}
-                            className="flex items-center gap-1 px-2.5 py-1 rounded bg-lr-accent hover:bg-lr-accentHover text-[11px] text-white font-medium"
+                            className="flex items-center gap-1 px-2 py-1 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border text-[11px] text-lr-text"
+                            title="Direct browser download to Downloads folder"
                           >
                             <Download className="w-3 h-3" />
                             <span>Save</span>
                           </a>
-                          <a
-                            href={file.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center gap-1 px-2 py-1 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border text-[11px] text-lr-text"
-                          >
-                            <ExternalLink className="w-3 h-3" />
-                            <span>Open</span>
-                          </a>
+                          {file.mimeType !== 'image/tiff' && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewFile(file)}
+                              className="flex items-center gap-1 px-2 py-1 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border text-[11px] text-lr-text"
+                              title="Preview full exported image (right-click -> Save image as...)"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>Preview</span>
+                            </button>
+                          )}
                           {supportsNativeShare && (
                             <button
                               type="button"
@@ -395,6 +436,11 @@ export const ExportModule: React.FC = () => {
                     </div>
                   ))}
                 </div>
+                {savedFileMsg && (
+                  <p className="text-[11px] text-emerald-300/90 pt-1">
+                    {savedFileMsg}
+                  </p>
+                )}
               </section>
             )}
 
@@ -1066,6 +1112,78 @@ export const ExportModule: React.FC = () => {
           </div>
         </footer>
       </main>
+
+      {/* Full-Screen Export Preview Modal (works inside every browser & embedded webview!) */}
+      {previewFile && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex flex-col items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Exported photo preview"
+          onClick={() => setPreviewFile(null)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[92vh] bg-lr-panel border border-lr-border rounded-lg overflow-hidden flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-2.5 border-b border-lr-border flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white truncate">
+                  {previewFile.filename}
+                </div>
+                <div className="text-[11px] text-lr-muted font-mono">
+                  {previewFile.width} × {previewFile.height} ·{' '}
+                  {formatFileSize(previewFile.blob.size)} · Tip: Right-click or
+                  long-press image → Save Image As
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewFile(null)}
+                aria-label="Close export preview"
+                className="p-1.5 rounded text-lr-muted hover:text-white hover:bg-lr-surface"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 bg-[#101010] flex items-center justify-center p-3 overflow-auto">
+              <img
+                src={previewFile.url}
+                alt={previewFile.filename}
+                className="max-w-full max-h-[70vh] object-contain rounded shadow-xl"
+              />
+            </div>
+
+            <div className="px-4 py-2.5 border-t border-lr-border flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyImage(previewFile)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border text-xs text-lr-text"
+              >
+                <ClipboardCopy className="w-3.5 h-3.5" />
+                <span>Copy Image</span>
+              </button>
+              <a
+                href={previewFile.url}
+                download={previewFile.filename}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-lr-surface hover:bg-lr-elevated border border-lr-border text-xs text-white"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => void handleSaveAs(previewFile)}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-lr-accent hover:bg-lr-accentHover text-xs text-white font-medium"
+              >
+                <FolderDown className="w-3.5 h-3.5" />
+                <span>Save As...</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
